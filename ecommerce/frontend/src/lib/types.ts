@@ -11,6 +11,17 @@ export interface AuthUser {
   scopes?: string[];
 }
 
+export interface StoreInfo {
+  id: string;
+  name: string;
+  slug: string;
+  currency: string;
+  tax_rate: number;
+  free_shipping_threshold: number;
+  flat_shipping_rate: number;
+  categories: string[];
+}
+
 export interface StoreListing {
   id: string;
   inventory_product_id: string;
@@ -34,6 +45,15 @@ export interface StoreListing {
   updated_at: string;
 }
 
+export interface AvailabilityLocation {
+  location_id: string;
+  location_code: string;
+  location_name: string;
+  on_hand: number;
+  reserved: number;
+  available: number;
+}
+
 export interface AvailabilityResponse {
   listing_id: string;
   inventory_product_id: string;
@@ -44,6 +64,7 @@ export interface AvailabilityResponse {
   available: number;
   in_stock: boolean;
   low_stock: boolean;
+  locations?: AvailabilityLocation[];
 }
 
 export interface CartItem {
@@ -79,6 +100,8 @@ export interface OrderSummary {
   id: string;
   order_number: string;
   user_id: string;
+  customer_name?: string;
+  customer_email?: string;
   status: "pending_payment" | "paid" | "fulfilled" | "cancelled" | "refunded";
   promo_code: string;
   subtotal: number;
@@ -87,8 +110,15 @@ export interface OrderSummary {
   shipping_amount: number;
   total_amount: number;
   currency: string;
+  item_count?: number;
+  units_count?: number;
+  payment_method?: string;
+  payment_last4?: string;
+  payment_ref?: string;
+  payment_status?: string;
   reservation_expires_at: string | null;
   created_at: string;
+  updated_at?: string;
 }
 
 export interface OrderItem {
@@ -104,9 +134,28 @@ export interface OrderItem {
   line_total: number;
 }
 
+export interface OrderPayment {
+  id: string;
+  method: string;
+  provider_ref: string;
+  last4: string;
+  amount: number;
+  status: string;
+  created_at: string;
+}
+
+export interface OrderEvent {
+  id: string;
+  event_type: string;
+  actor_id: string;
+  created_at: string;
+}
+
 export interface OrderDetail extends OrderSummary {
   shipping_address: Record<string, string>;
   items: OrderItem[];
+  payment?: OrderPayment | null;
+  events?: OrderEvent[];
 }
 
 export interface Promotion {
@@ -119,6 +168,21 @@ export interface Promotion {
   used_count: number;
   is_active: boolean;
   created_at: string;
+}
+
+export interface PromoValidationResponse {
+  valid: boolean;
+  code: string;
+  discount_type: "percent" | "fixed";
+  discount_value: number;
+  min_subtotal: number;
+  subtotal: number;
+  discount_amount: number;
+  tax_rate: number;
+  tax_amount: number;
+  shipping_amount: number;
+  free_shipping_threshold: number;
+  total_amount: number;
 }
 
 export interface SalesReport {

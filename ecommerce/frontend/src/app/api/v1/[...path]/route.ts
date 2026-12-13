@@ -14,7 +14,7 @@ const STATE_CHANGING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 function isPublicCatalogGet(method: string, subPath: string): boolean {
   if (method !== "GET") return false;
-  return /^catalog(\/[^/]+(\/availability)?)?$/.test(subPath);
+  return subPath === "store" || /^catalog(\/[^/]+(\/availability)?)?$/.test(subPath);
 }
 
 async function handleProxy(
@@ -111,6 +111,8 @@ async function handleProxy(
         "Cache-Control": "no-store, private",
       },
     });
+    const disp = upstream.headers.get("content-disposition");
+    if (disp) response.headers.set("Content-Disposition", disp);
 
     if (upstream.status === 401 && !allowAnonymous) {
       clearAuthCookies(response);

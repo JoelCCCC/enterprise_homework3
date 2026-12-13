@@ -44,10 +44,12 @@ const openAPISpec = `{
     "/transfers": {"post": {"summary": "Initiate inter-warehouse transfer"}},
     "/transfers/{id}/complete": {"post": {"summary": "Complete in-transit transfer"}},
     "/webhooks": {"get": {"summary": "List webhook endpoints"}, "post": {"summary": "Register HMAC-signed webhook endpoint"}},
-    "/reports/low-stock": {"get": {"summary": "Low-stock / reorder point alerts"}},
-    "/reports/valuation": {"get": {"summary": "Inventory valuation report"}},
-    "/reports/dead-stock": {"get": {"summary": "Dead-stock detection (90+ days idle)"}},
-    "/reports/turnover": {"get": {"summary": "30-day inventory turnover analytics"}},
+    "/reports/low-stock": {"get": {"summary": "Low-stock / reorder point alerts (?format=csv)"}},
+    "/reports/valuation": {"get": {"summary": "Inventory valuation report (?format=csv)"}},
+    "/reports/dead-stock": {"get": {"summary": "Dead-stock detection (90+ days idle, ?format=csv)"}},
+    "/reports/turnover": {"get": {"summary": "30-day inventory turnover analytics (?format=csv)"}},
+    "/reports/system": {"get": {"summary": "System health, DB pool, runtime, webhook & alert diagnostics (?format=csv)"}},
+    "/reports/orders": {"get": {"summary": "Pull outbound reservation orders with filters (?status, ?q, ?format=csv)"}},
     "/audit-logs": {"get": {"summary": "View immutable security & stock audit trail"}}
   }
 }`

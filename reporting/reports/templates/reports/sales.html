@@ -1,0 +1,178 @@
+{% extends "reports/base.html" %}
+{% block title %}Sales Report{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Sales &amp; Revenue Report</h1>
+    <p>Storefront revenue, discounts, tax, shipping, category mix, promo performance, and daily trends.</p>
+  </div>
+  <div class="header-actions no-print">
+    <a class="btn" href="{% url 'reports:sales' %}?period={{ period }}&from={{ from_str }}&to={{ to_str }}&category={{ category }}&sync=1">↻ Sync &amp; Refresh</a>
+    <a class="btn btn-primary" href="{% url 'reports:sales' %}?period={{ period }}&from={{ from_str }}&to={{ to_str }}&category={{ category }}&format=csv">⬇ Export CSV</a>
+    <a class="btn" href="{% url 'reports:sales' %}?period={{ period }}&from={{ from_str }}&to={{ to_str }}&category={{ category }}&format=json" target="_blank">JSON</a>
+    <button type="button" class="btn" onclick="window.print()">Print</button>
+  </div>
+</div>
+
+<div class="stack">
+  <section class="card no-print">
+    <form method="get" action="{% url 'reports:sales' %}" class="filter-bar">
+      <div class="field">
+        <label for="f-period">Date Preset</label>
+        <select id="f-period" name="period">
+          <option value="7d" {% if period == '7d' %}selected{% endif %}>Last 7 Days</option>
+          <option value="30d" {% if period == '30d' %}selected{% endif %}>Last 30 Days</option>
+          <option value="90d" {% if period == '90d' %}selected{% endif %}>Last 90 Days</option>
+          <option value="all" {% if period == 'all' %}selected{% endif %}>All Time</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="f-from">From Date</label>
+        <input id="f-from" type="date" name="from" value="{{ from_str }}" />
+      </div>
+      <div class="field">
+        <label for="f-to">To Date</label>
+        <input id="f-to" type="date" name="to" value="{{ to_str }}" />
+      </div>
+      <div class="field">
+        <label for="f-cat">Category</label>
+        <select id="f-cat" name="category">
+          <option value="">All Categories</option>
+          {% for c in report.available_categories %}
+            <option value="{{ c }}" {% if category == c %}selected{% endif %}>{{ c|title }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <button type="submit" class="btn btn-primary">Apply Filters</button>
+      <a class="btn" href="{% url 'reports:sales' %}">Reset</a>
+    </form>
+  </section>
+
+  <section class="grid grid-4" aria-label="Sales KPIs">
+    <div class="card">
+      <div class="kpi-label">Gross Revenue</div>
+      <div class="kpi-value">${{ report.gross_revenue|floatformat:2 }}</div>
+      <div class="kpi-sub">Net (excl. tax &amp; ship): ${{ report.net_revenue|floatformat:2 }}</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">Paid &amp; Fulfilled Orders</div>
+      <div class="kpi-value">{{ report.completed_orders }}</div>
+      <div class="kpi-sub">of {{ report.total_orders }} total ({{ report.conversion_rate }}% conversion)</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">Average Order Value</div>
+      <div class="kpi-value">${{ report.avg_order_value|floatformat:2 }}</div>
+      <div class="kpi-sub">{{ report.total_units_sold }} units · {{ report.unique_customers }} unique buyer(s)</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">Discounts / Tax / Refunds</div>
+      <div class="kpi-value">${{ report.total_discounts|floatformat:2 }}</div>
+      <div class="kpi-sub">Tax ${{ report.total_tax|floatformat:2 }} · Ship ${{ report.total_shipping|floatformat:2 }} · Refunds ${{ report.refunded_amount|floatformat:2 }}</div>
+    </div>
+  </section>
+
+  <div class="grid grid-2">
+    <section class="card">
+      <h2>Daily Revenue Trend</h2>
+      {% if report.revenue_by_day %}
+        <div class="stack" style="gap:0.65rem;">
+          {% for d in report.revenue_by_day %}
+          <div>
+            <div style="display:flex; justify-content:space-between; font-size:0.8rem; margin-bottom:0.2rem;">
+              <span class="mono">{{ d.date }}</span>
+              <span class="tabular"><strong>${{ d.revenue|floatformat:2 }}</strong> · {{ d.orders }} order(s) · {{ d.units }} unit(s)</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width: {{ d.bar_pct }}%;"></div></div>
+          </div>
+          {% endfor %}
+        </div>
+      {% else %}
+        <p style="font-size:0.85rem; color:var(--muted);">No completed orders in the selected date window.</p>
+      {% endif %}
+    </section>
+
+    <section class="card">
+      <h2>Top Products by Revenue</h2>
+      {% if report.top_products %}
+        <div class="stack" style="gap:0.65rem;">
+          {% for p in report.top_products %}
+          <div>
+            <div style="display:flex; justify-content:space-between; font-size:0.8rem; margin-bottom:0.2rem;">
+              <span><code class="mono" style="color:var(--muted);">{{ p.sku }}</code> {{ p.title }}</span>
+              <span class="tabular"><strong>${{ p.revenue|floatformat:2 }}</strong> ({{ p.units_sold }} sold)</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width: {{ p.bar_pct }}%;"></div></div>
+          </div>
+          {% endfor %}
+        </div>
+      {% else %}
+        <p style="font-size:0.85rem; color:var(--muted);">No product sales recorded yet.</p>
+      {% endif %}
+    </section>
+  </div>
+
+  <div class="grid grid-3">
+    <section class="card">
+      <h2>Sales by Category</h2>
+      {% if report.by_category %}
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Category</th><th class="text-right">Units</th><th class="text-right">Revenue</th></tr></thead>
+          <tbody>
+            {% for c in report.by_category %}
+            <tr>
+              <td style="text-transform:capitalize;">{{ c.category }}</td>
+              <td class="text-right tabular">{{ c.units_sold }}</td>
+              <td class="text-right tabular"><strong>${{ c.revenue|floatformat:2 }}</strong></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}<p style="font-size:0.84rem; color:var(--muted);">No category sales data.</p>{% endif %}
+    </section>
+
+    <section class="card">
+      <h2>Promo Code Performance</h2>
+      {% if report.by_promo %}
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Code</th><th class="text-right">Uses</th><th class="text-right">Discount</th><th class="text-right">Revenue</th></tr></thead>
+          <tbody>
+            {% for pr in report.by_promo %}
+            <tr>
+              <td class="mono"><strong>{{ pr.promo_code }}</strong></td>
+              <td class="text-right tabular">{{ pr.order_count }}</td>
+              <td class="text-right tabular">-${{ pr.total_discount|floatformat:2 }}</td>
+              <td class="text-right tabular">${{ pr.gross_revenue|floatformat:2 }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}<p style="font-size:0.84rem; color:var(--muted);">No promo codes applied in this window.</p>{% endif %}
+    </section>
+
+    <section class="card">
+      <h2>Payment Methods</h2>
+      {% if report.by_payment_method %}
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Method</th><th class="text-right">Orders</th><th class="text-right">Captured</th></tr></thead>
+          <tbody>
+            {% for pm in report.by_payment_method %}
+            <tr>
+              <td style="text-transform:uppercase;"><strong>{{ pm.method }}</strong></td>
+              <td class="text-right tabular">{{ pm.count }}</td>
+              <td class="text-right tabular"><strong>${{ pm.total_amount|floatformat:2 }}</strong></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}<p style="font-size:0.84rem; color:var(--muted);">No captured payments yet.</p>{% endif %}
+    </section>
+  </div>
+</div>
+{% endblock %}

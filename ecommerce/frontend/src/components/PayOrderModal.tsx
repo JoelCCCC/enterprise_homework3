@@ -1,7 +1,7 @@
 "use client";
 
-import { FormEvent, useState } from "react";
-import { CreditCard, X } from "lucide-react";
+import { FormEvent, useEffect, useState } from "react";
+import { CreditCard, ShieldCheck, X } from "lucide-react";
 import { FormField } from "./StateViews";
 import { useToast } from "./ToastContext";
 import { ApiError, apiFetch } from "@/lib/client-api";
@@ -22,6 +22,14 @@ export function PayOrderModal({
   const [last4, setLast4] = useState("4242");
   const [last4Err, setLast4Err] = useState<string | undefined>();
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -68,8 +76,12 @@ export function PayOrderModal({
           </button>
         </div>
 
-        <p className="mb-4 text-sm text-[var(--muted)]">
-          Amount due: <strong className="text-[var(--text)]">${order.total_amount.toFixed(2)}</strong>
+        <p className="mb-4 flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] px-3.5 py-2.5 text-sm">
+          <span className="inline-flex items-center gap-1.5 text-xs text-[var(--muted)]">
+            <ShieldCheck className="h-4 w-4 text-[var(--accent-text)]" aria-hidden="true" />
+            Idempotent capture &amp; instant fulfillment
+          </span>
+          <strong className="tabular-nums text-[var(--text)]">${order.total_amount.toFixed(2)}</strong>
         </p>
 
         <form onSubmit={handleSubmit} noValidate className="space-y-4">

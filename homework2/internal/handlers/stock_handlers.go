@@ -681,6 +681,22 @@ func (h *StockHandler) CreateReservation(w http.ResponseWriter, r *http.Request)
 		if err := tx.Commit(ctxOrBg(r)); err != nil {
 			return 0, nil, err
 		}
+		if h.Webhooks != nil {
+			newAvail := onHand - (reserved + req.Quantity)
+			var sku string
+			var reorderPoint int
+			if h.Pool.QueryRow(r.Context(), `SELECT sku, reorder_point FROM products WHERE id = $1`, req.ProductID).Scan(&sku, &reorderPoint) == nil {
+				h.Webhooks.EnqueueEvent(r.Context(), id.OrgID, "stock.updated", map[string]any{
+					"product_id": req.ProductID, "sku": sku, "location_id": req.LocationID,
+					"on_hand": onHand, "reserved": reserved + req.Quantity, "available": newAvail,
+				})
+				if newAvail <= reorderPoint {
+					h.Webhooks.EnqueueEvent(r.Context(), id.OrgID, "stock.low", map[string]any{
+						"product_id": req.ProductID, "sku": sku, "available": newAvail, "reorder_point": reorderPoint,
+					})
+				}
+			}
+		}
 		return http.StatusCreated, map[string]any{
 			"id": resID, "order_reference": req.OrderReference, "status": "active", "quantity": req.Quantity, "expires_at": expiresAt,
 		}, nil
@@ -692,14 +708,21 @@ func ctxOrBg(r *http.Request) context.Context { return r.Context() }
 func (h *StockHandler) ListReservations(w http.ResponseWriter, r *http.Request) {
 	reqID := middleware.RequestIDFromContext(r.Context())
 	id, _ := auth.FromContext(r.Context())
+	q := r.URL.Query()
+	statusFilter := strings.TrimSpace(q.Get("status"))
+	search := strings.TrimSpace(q.Get("q"))
+	limit := parseLimit(q.Get("limit"), 50, 200)
+
 	rows, err := h.Pool.Query(r.Context(), `
 		SELECT r.id, r.order_reference, p.sku, l.code, r.quantity, r.status, r.expires_at, r.created_at
 		FROM reservations r
 		JOIN products p ON p.id = r.product_id
 		JOIN locations l ON l.id = r.location_id
 		WHERE r.organization_id = $1
-		ORDER BY r.created_at DESC LIMIT 50
-	`, id.OrgID)
+		  AND ($2 = '' OR r.status = $2)
+		  AND ($3 = '' OR r.order_reference ILIKE '%' || $3 || '%' OR p.sku ILIKE '%' || $3 || '%')
+		ORDER BY r.created_at DESC LIMIT $4
+	`, id.OrgID, statusFilter, search, limit)
 	if err != nil {
 		apperror.WriteProblem(w, r, err, reqID)
 		return
@@ -724,7 +747,7 @@ func (h *StockHandler) ListReservations(w http.ResponseWriter, r *http.Request) 
 		}
 		out = append(out, it)
 	}
-	middleware.WriteJSON(w, http.StatusOK, map[string]any{"items": out})
+	middleware.WriteJSON(w, http.StatusOK, map[string]any{"items": out, "limit": limit})
 }
 
 func (h *StockHandler) FulfillReservation(w http.ResponseWriter, r *http.Request) {
@@ -834,6 +857,20 @@ func (h *StockHandler) ReleaseReservation(w http.ResponseWriter, r *http.Request
 	if err := tx.Commit(r.Context()); err != nil {
 		apperror.WriteProblem(w, r, err, reqID)
 		return
+	}
+	if h.Webhooks != nil {
+		var sku string
+		var onHandNow, reservedNow int
+		if h.Pool.QueryRow(r.Context(), `
+			SELECT p.sku, sl.on_hand, sl.reserved
+			FROM stock_levels sl JOIN products p ON p.id = sl.product_id
+			WHERE sl.organization_id = $1 AND sl.product_id = $2 AND sl.location_id = $3
+		`, id.OrgID, prodID, locID).Scan(&sku, &onHandNow, &reservedNow) == nil {
+			h.Webhooks.EnqueueEvent(r.Context(), id.OrgID, "stock.updated", map[string]any{
+				"product_id": prodID, "sku": sku, "location_id": locID,
+				"on_hand": onHandNow, "reserved": reservedNow, "available": onHandNow - reservedNow,
+			})
+		}
 	}
 	middleware.WriteJSON(w, http.StatusOK, map[string]any{"id": resID, "status": "released"})
 }

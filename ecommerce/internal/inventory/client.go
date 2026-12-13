@@ -53,9 +53,62 @@ type ReserveRequest struct {
 type ReservationDTO struct {
 	ID             uuid.UUID `json:"id"`
 	OrderReference string    `json:"order_reference"`
+	SKU            string    `json:"sku,omitempty"`
+	LocationCode   string    `json:"location_code,omitempty"`
 	Status         string    `json:"status"`
 	Quantity       int       `json:"quantity"`
 	ExpiresAt      time.Time `json:"expires_at"`
+	CreatedAt      time.Time `json:"created_at,omitempty"`
+}
+
+type ValuationLocationDTO struct {
+	LocationCode string  `json:"location_code"`
+	LocationName string  `json:"location_name"`
+	TotalUnits   int     `json:"total_units"`
+	TotalValue   float64 `json:"total_value"`
+}
+
+type ValuationReportDTO struct {
+	TotalValuation float64                `json:"total_valuation"`
+	ByLocation     []ValuationLocationDTO `json:"by_location"`
+}
+
+type LowStockItemDTO struct {
+	ProductID      uuid.UUID `json:"product_id"`
+	SKU            string    `json:"sku"`
+	Name           string    `json:"name"`
+	ReorderPoint   int       `json:"reorder_point"`
+	TotalAvailable int       `json:"total_available"`
+}
+
+type InventorySystemReportDTO struct {
+	GeneratedAt time.Time      `json:"generated_at"`
+	Service     map[string]any `json:"service"`
+	Database    map[string]any `json:"database"`
+	Inventory   struct {
+		TotalProducts  int     `json:"total_products"`
+		TotalLocations int     `json:"total_locations"`
+		TotalSuppliers int     `json:"total_suppliers"`
+		TotalOnHand    int     `json:"total_on_hand"`
+		TotalReserved  int     `json:"total_reserved"`
+		TotalAvailable int     `json:"total_available"`
+		TotalValuation float64 `json:"total_valuation"`
+		LowStockCount  int     `json:"low_stock_count"`
+		DeadStockCount int     `json:"dead_stock_count"`
+	} `json:"inventory"`
+	Reservations struct {
+		Active    int `json:"active"`
+		Fulfilled int `json:"fulfilled"`
+		Released  int `json:"released"`
+		Expired   int `json:"expired"`
+		Total     int `json:"total"`
+	} `json:"reservations"`
+	Webhooks struct {
+		ActiveEndpoints int `json:"active_endpoints"`
+		Delivered       int `json:"delivered"`
+		Pending         int `json:"pending"`
+		Failed          int `json:"failed"`
+	} `json:"webhooks"`
 }
 
 // Client defines the integration contract with the Inventory Management API.
@@ -67,6 +120,10 @@ type Client interface {
 	FulfillReservation(ctx context.Context, idempotencyKey string, reservationID uuid.UUID) error
 	ReleaseReservation(ctx context.Context, reservationID uuid.UUID) error
 	RegisterWebhook(ctx context.Context, callbackURL string, events []string) (string, error)
+	GetValuationReport(ctx context.Context) (ValuationReportDTO, error)
+	GetLowStockReport(ctx context.Context) ([]LowStockItemDTO, error)
+	GetSystemReport(ctx context.Context) (InventorySystemReportDTO, error)
+	ListReservations(ctx context.Context, status string, limit int) ([]ReservationDTO, error)
 }
 
 // HTTPClient communicates with the Inventory System API over HTTP.
@@ -162,6 +219,49 @@ func (c *HTTPClient) RegisterWebhook(ctx context.Context, callbackURL string, ev
 		"events": events,
 	}, &out)
 	return out.Secret, err
+}
+
+func (c *HTTPClient) GetValuationReport(ctx context.Context) (ValuationReportDTO, error) {
+	var out ValuationReportDTO
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/reports/valuation", "", nil, &out)
+	return out, err
+}
+
+func (c *HTTPClient) GetLowStockReport(ctx context.Context) ([]LowStockItemDTO, error) {
+	var out struct {
+		Items []LowStockItemDTO `json:"items"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/reports/low-stock", "", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Items, nil
+}
+
+func (c *HTTPClient) GetSystemReport(ctx context.Context) (InventorySystemReportDTO, error) {
+	var out InventorySystemReportDTO
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/reports/system", "", nil, &out)
+	return out, err
+}
+
+func (c *HTTPClient) ListReservations(ctx context.Context, status string, limit int) ([]ReservationDTO, error) {
+	q := url.Values{}
+	if limit > 0 {
+		q.Set("limit", fmt.Sprintf("%d", limit))
+	}
+	if status != "" {
+		q.Set("status", status)
+	}
+	path := "/api/v1/reservations"
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var out struct {
+		Items []ReservationDTO `json:"items"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, path, "", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Items, nil
 }
 
 func (c *HTTPClient) doJSON(ctx context.Context, method, path, idemKey string, body any, dst any) error {

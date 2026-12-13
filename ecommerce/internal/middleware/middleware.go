@@ -263,6 +263,49 @@ func Authenticate(pool *pgxpool.Pool, jwtSecret string) func(http.Handler) http.
 	}
 }
 
+// OptionalAuthenticate attaches an Identity when valid credentials are supplied, without rejecting anonymous requests.
+func OptionalAuthenticate(pool *pgxpool.Pool, jwtSecret string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if apiKey := strings.TrimSpace(r.Header.Get("X-API-Key")); apiKey != "" {
+				hash := auth.HashToken(apiKey)
+				var keyID, storeID uuid.UUID
+				var scopes []string
+				var revokedAt, expiresAt *time.Time
+				err := pool.QueryRow(r.Context(), `
+					SELECT id, store_id, scopes, revoked_at, expires_at
+					FROM api_keys WHERE key_hash = $1
+				`, hash).Scan(&keyID, &storeID, &scopes, &revokedAt, &expiresAt)
+				if err == nil && revokedAt == nil && (expiresAt == nil || time.Now().Before(*expiresAt)) {
+					id := auth.Identity{
+						ActorType: "api_key",
+						ActorID:   keyID.String(),
+						StoreID:   storeID,
+						Role:      "api_client",
+						Scopes:    scopes,
+					}
+					next.ServeHTTP(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
+					return
+				}
+			}
+
+			token := ""
+			if authHdr := r.Header.Get("Authorization"); strings.HasPrefix(authHdr, "Bearer ") {
+				token = strings.TrimSpace(strings.TrimPrefix(authHdr, "Bearer "))
+			} else if c, err := r.Cookie("access_token"); err == nil {
+				token = c.Value
+			}
+			if token != "" {
+				if id, err := auth.VerifyJWT(jwtSecret, token); err == nil {
+					next.ServeHTTP(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // RequireScope enforces RBAC + scope authorization.
 func RequireScope(scope string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

@@ -1,0 +1,167 @@
+{% extends "reports/base.html" %}
+{% block title %}Reporting Overview{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Enterprise Reporting Overview</h1>
+    <p>Unified Django reporting across E-Commerce Sales, Live Order Pulls, Warehouse Inventory, and System Health.</p>
+  </div>
+  <div class="header-actions no-print">
+    <form method="post" action="{% url 'reports:orders' %}" style="margin:0;">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="pull" />
+      <button type="submit" class="btn btn-primary">↻ Pull Live Orders Now</button>
+    </form>
+    <a class="btn" href="{% url 'reports:dashboard' %}?sync=1">Refresh All Metrics</a>
+  </div>
+</div>
+
+<div class="stack">
+  <section class="grid grid-4" aria-label="Executive KPIs">
+    <div class="card">
+      <div class="kpi-label">30-Day Gross Revenue</div>
+      <div class="kpi-value">${{ sales.gross_revenue|floatformat:2 }}</div>
+      <div class="kpi-sub">{{ sales.completed_orders }} paid/fulfilled · AOV ${{ sales.avg_order_value|floatformat:2 }}</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">Pulled Orders (Total)</div>
+      <div class="kpi-value">{{ system.reporting_service.cached_orders_count }}</div>
+      <div class="kpi-sub">{{ sales.pending_orders }} pending · {{ sales.total_units_sold }} units sold (30d)</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">Warehouse Valuation</div>
+      <div class="kpi-value">${{ system.inventory.valuation.total_valuation|default:0|floatformat:2 }}</div>
+      <div class="kpi-sub">{{ system.inventory.low_stock|length }} low-stock · {{ system.inventory.dead_stock|length }} dead-stock SKUs</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">Platform System Status</div>
+      <div class="kpi-value" style="font-size: 1.25rem; margin-top: 0.5rem;">
+        {% if system.overall_status == 'healthy' %}
+          <span class="badge badge-ok">● Healthy</span>
+        {% elif system.overall_status == 'attention' %}
+          <span class="badge badge-warn">● Attention ({{ system.alerts_summary.total }})</span>
+        {% else %}
+          <span class="badge badge-danger">● Degraded ({{ system.alerts_summary.critical }} critical)</span>
+        {% endif %}
+      </div>
+      <div class="kpi-sub">
+        Storefront: {{ system.ecommerce.status }} ({{ system.ecommerce.latency_ms }}ms) ·
+        Inventory: {{ system.inventory.status }} ({{ system.inventory.latency_ms }}ms)
+      </div>
+    </div>
+  </section>
+
+  {% if system.alerts %}
+  <section class="card" aria-label="Active System Alerts">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.75rem;">
+      <h2 style="margin:0;">Active System Alerts ({{ system.alerts|length }})</h2>
+      <a class="btn btn-sm" href="{% url 'reports:system' %}">Full System Report →</a>
+    </div>
+    {% for alert in system.alerts|slice:":4" %}
+      <div class="alert-box alert-{{ alert.severity }}">
+        <strong>[{{ alert.severity|upper }}] {{ alert.title }}</strong> — {{ alert.detail }}
+      </div>
+    {% endfor %}
+  </section>
+  {% endif %}
+
+  <div class="grid grid-2">
+    <section class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.75rem;">
+        <h2 style="margin:0;">Recent Pulled Orders</h2>
+        <a class="btn btn-sm" href="{% url 'reports:orders' %}">View All Orders →</a>
+      </div>
+      {% if recent_orders %}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Order #</th>
+              <th>Customer</th>
+              <th>Status</th>
+              <th class="text-right">Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for o in recent_orders %}
+            <tr>
+              <td class="mono">{{ o.order_number }}</td>
+              <td>
+                <div>{{ o.customer_name|default:"—" }}</div>
+                <div style="font-size:0.74rem; color:var(--muted);">{{ o.customer_email }}</div>
+              </td>
+              <td>
+                <span class="badge {% if o.status == 'fulfilled' or o.status == 'paid' %}badge-ok{% elif o.status == 'pending_payment' %}badge-warn{% else %}badge-danger{% endif %}">
+                  {{ o.status }}
+                </span>
+              </td>
+              <td class="text-right tabular"><strong>${{ o.total_amount|floatformat:2 }}</strong></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+        <p style="font-size:0.85rem; color:var(--muted);">No orders pulled yet. Click "Pull Live Orders Now" above to sync from the Storefront API.</p>
+      {% endif %}
+    </section>
+
+    <section class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.75rem;">
+        <h2 style="margin:0;">Top Selling SKUs (30 Days)</h2>
+        <a class="btn btn-sm" href="{% url 'reports:sales' %}">Full Sales Report →</a>
+      </div>
+      {% if sales.top_products %}
+        <div class="stack" style="gap:0.75rem;">
+          {% for p in sales.top_products|slice:":5" %}
+          <div>
+            <div style="display:flex; justify-content:space-between; font-size:0.82rem; margin-bottom:0.25rem;">
+              <span><code class="mono" style="color:var(--muted);">{{ p.sku }}</code> {{ p.title }}</span>
+              <span class="tabular"><strong>${{ p.revenue|floatformat:2 }}</strong> ({{ p.units_sold }} sold)</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width: {{ p.bar_pct }}%;"></div></div>
+          </div>
+          {% endfor %}
+        </div>
+      {% else %}
+        <p style="font-size:0.85rem; color:var(--muted);">No completed sales recorded in the last 30 days.</p>
+      {% endif %}
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>Recent Report &amp; Sync Activity</h2>
+    {% if recent_runs %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Type</th>
+            <th>Triggered By</th>
+            <th>Status</th>
+            <th class="text-right">Records</th>
+            <th>Timestamp (UTC)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for run in recent_runs %}
+          <tr>
+            <td><span class="badge badge-info">{{ run.report_type }}</span></td>
+            <td class="mono">{{ run.triggered_by }}</td>
+            <td>
+              <span class="badge {% if run.status == 'success' %}badge-ok{% else %}badge-danger{% endif %}">{{ run.status }}</span>
+            </td>
+            <td class="text-right tabular">{{ run.record_count }}</td>
+            <td style="font-size:0.78rem; color:var(--muted);">{{ run.created_at|date:"Y-m-d H:i:s" }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <p style="font-size:0.85rem; color:var(--muted);">No report runs logged yet.</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

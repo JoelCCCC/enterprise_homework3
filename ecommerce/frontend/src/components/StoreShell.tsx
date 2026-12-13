@@ -9,6 +9,8 @@ import {
   ShoppingCart,
   ReceiptText,
   SlidersHorizontal,
+  BarChart3,
+  ExternalLink,
   LogIn,
   LogOut,
   Menu,
@@ -17,6 +19,9 @@ import {
   Moon,
   Monitor,
   UserPlus,
+  Truck,
+  ShieldCheck,
+  RotateCcw,
 } from "lucide-react";
 import { useAuth } from "./AuthContext";
 import { useToast } from "./ToastContext";
@@ -34,7 +39,7 @@ export function StoreShell({
 }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { user, cartCount, logout, isStaff } = useAuth();
+  const { user, cartCount, logout, isStaff, hasScope } = useAuth();
   const { notify } = useToast();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [theme, setTheme] = useState<ThemePref>("system");
@@ -63,17 +68,28 @@ export function StoreShell({
     router.push("/");
   };
 
+  const canViewReports = isStaff && hasScope("reports:read");
+
   const navItems = [
-    { href: "/", label: "Storefront", icon: ShoppingBag, show: true },
-    { href: "/cart", label: `Cart${cartCount > 0 ? ` (${cartCount})` : ""}`, icon: ShoppingCart, show: true },
-    { href: "/orders", label: "Orders", icon: ReceiptText, show: Boolean(user) },
-    { href: "/admin", label: "Merchant Console", icon: SlidersHorizontal, show: isStaff },
+    { href: "/", label: "Storefront", icon: ShoppingBag, show: true, badge: 0 },
+    { href: "/cart", label: "Cart", icon: ShoppingCart, show: true, badge: cartCount },
+    { href: "/orders", label: "Orders", icon: ReceiptText, show: Boolean(user), badge: 0 },
+    { href: "/admin", label: "Merchant Console", icon: SlidersHorizontal, show: isStaff, badge: 0 },
   ].filter((item) => item.show);
 
   const ThemeIcon = theme === "dark" ? Moon : theme === "light" ? Sun : Monitor;
 
   return (
-    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+    <div className="flex min-h-screen flex-col bg-[var(--bg)] text-[var(--text)]">
+      <div
+        className="border-b border-[var(--border)] px-4 py-1.5 text-center text-xs font-medium"
+        style={{ backgroundColor: "var(--accent-bg)", color: "var(--accent-fg)" }}
+      >
+        Free shipping on orders $100+ · Use{" "}
+        <code className="rounded bg-white/20 px-1.5 py-0.5 font-mono font-bold">WELCOME10</code> for 10% off $25+ or{" "}
+        <code className="rounded bg-white/20 px-1.5 py-0.5 font-mono font-bold">SAVE20</code> for $20 off $150+
+      </div>
+
       <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--surface)]">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
           <div className="flex items-center gap-3">
@@ -100,7 +116,7 @@ export function StoreShell({
               />
               <div>
                 <span className="block text-sm font-bold leading-tight">Acme Store</span>
-                <span className="block text-xs text-[var(--muted)]">Live Stock Commerce</span>
+                <span className="block text-xs text-[var(--muted)]">Enterprise Hardware</span>
               </div>
             </Link>
           </div>
@@ -123,9 +139,33 @@ export function StoreShell({
                 >
                   <Icon className="h-4 w-4" aria-hidden="true" />
                   <span>{item.label}</span>
+                  {item.badge > 0 && (
+                    <span
+                      className="inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums"
+                      style={
+                        active
+                          ? { backgroundColor: "rgba(255,255,255,0.22)", color: "var(--accent-fg)" }
+                          : { backgroundColor: "var(--accent-bg)", color: "var(--accent-fg)" }
+                      }
+                    >
+                      {item.badge}
+                    </span>
+                  )}
                 </Link>
               );
             })}
+            {canViewReports && (
+              <a
+                href="/api/reporting"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="touch-target inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium text-[var(--text)] transition-colors hover:bg-[var(--surface-muted)]"
+              >
+                <BarChart3 className="h-4 w-4 text-[var(--accent-text)]" aria-hidden="true" />
+                <span>Reports</span>
+                <ExternalLink className="h-3 w-3 text-[var(--muted)]" aria-hidden="true" />
+              </a>
+            )}
           </nav>
 
           <div className="flex items-center gap-2">
@@ -214,18 +254,37 @@ export function StoreShell({
                   href={item.href}
                   onClick={() => setMobileOpen(false)}
                   aria-current={active ? "page" : undefined}
-                  className="touch-target flex items-center gap-3 rounded-lg px-3.5 py-2.5 text-sm font-medium"
+                  className="touch-target flex items-center justify-between rounded-lg px-3.5 py-2.5 text-sm font-medium"
                   style={
                     active
                       ? { backgroundColor: "var(--accent-bg)", color: "var(--accent-fg)" }
                       : { color: "var(--text)" }
                   }
                 >
-                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>{item.label}</span>
+                  <span className="flex items-center gap-3">
+                    <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>{item.label}</span>
+                  </span>
+                  {item.badge > 0 && (
+                    <span className="rounded-full bg-black/15 px-2 py-0.5 text-xs font-bold tabular-nums">
+                      {item.badge}
+                    </span>
+                  )}
                 </Link>
               );
             })}
+            {canViewReports && (
+              <a
+                href="/api/reporting"
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setMobileOpen(false)}
+                className="touch-target flex items-center gap-3 rounded-lg px-3.5 py-2.5 text-sm font-medium text-[var(--text)]"
+              >
+                <BarChart3 className="h-4 w-4 shrink-0 text-[var(--accent-text)]" aria-hidden="true" />
+                <span>Reporting Hub (Django)</span>
+              </a>
+            )}
             {!user && (
               <Link
                 href="/register"
@@ -240,7 +299,7 @@ export function StoreShell({
         </div>
       )}
 
-      <main id="main-content" className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
+      <main id="main-content" className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6">
         {title && (
           <div className="mb-6">
             <h1 className="text-2xl font-bold tracking-tight">{title}</h1>
@@ -249,6 +308,49 @@ export function StoreShell({
         )}
         {children}
       </main>
+
+      <footer className="mt-12 border-t border-[var(--border)] bg-[var(--surface)]">
+        <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
+          <div className="mb-6 grid grid-cols-1 gap-4 border-b border-[var(--border)] pb-6 sm:grid-cols-3">
+            <div className="flex items-start gap-3">
+              <Truck className="mt-0.5 h-5 w-5 shrink-0 text-[var(--accent-text)]" aria-hidden="true" />
+              <div>
+                <p className="text-sm font-semibold">Free Shipping Over $100</p>
+                <p className="text-xs text-[var(--muted)]">Flat $9.99 tracked ground shipping on smaller orders.</p>
+              </div>
+            </div>
+            <div className="flex items-start gap-3">
+              <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-[var(--accent-text)]" aria-hidden="true" />
+              <div>
+                <p className="text-sm font-semibold">Live Warehouse Stock Lock</p>
+                <p className="text-xs text-[var(--muted)]">15-minute atomic inventory hold at checkout prevents overselling.</p>
+              </div>
+            </div>
+            <div className="flex items-start gap-3">
+              <RotateCcw className="mt-0.5 h-5 w-5 shrink-0 text-[var(--accent-text)]" aria-hidden="true" />
+              <div>
+                <p className="text-sm font-semibold">30-Day Hassle-Free Refunds</p>
+                <p className="text-xs text-[var(--muted)]">Instant self-service order cancellation and refund tracking.</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-4 text-xs text-[var(--muted)]">
+            <p>© {new Date().getFullYear()} Acme Store · Enterprise Hardware &amp; Workspace Commerce</p>
+            <div className="flex flex-wrap items-center gap-4">
+              <Link href="/" className="hover:underline">Catalog</Link>
+              <Link href="/cart" className="hover:underline">Cart</Link>
+              {user && <Link href="/orders" className="hover:underline">Orders</Link>}
+              {isStaff && <Link href="/admin" className="hover:underline">Merchant Console</Link>}
+              {canViewReports && (
+                <a href="/api/reporting" target="_blank" rel="noopener noreferrer" className="font-semibold text-[var(--accent-text)] hover:underline">
+                  Django Reporting Hub ↗
+                </a>
+              )}
+            </div>
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }

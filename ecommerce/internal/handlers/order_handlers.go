@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -421,6 +422,10 @@ func (h *OrderHandler) Checkout(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return 0, nil, err
 			}
+			_, _ = tx.Exec(r.Context(), `
+				UPDATE storefront_listings SET cached_available = GREATEST(0, cached_available - $1), updated_at = NOW()
+				WHERE id = $2
+			`, rItem.qty, rItem.listingID)
 		}
 
 		if promoCode != "" {
@@ -486,10 +491,11 @@ func (h *OrderHandler) PayOrder(w http.ResponseWriter, r *http.Request) {
 		var ownerID uuid.UUID
 		var status, currency string
 		var total float64
+		var resExpiresAt *time.Time
 		err = tx.QueryRow(r.Context(), `
-			SELECT user_id, status, total_amount::float8, currency
+			SELECT user_id, status, total_amount::float8, currency, reservation_expires_at
 			FROM orders WHERE id = $1 AND store_id = $2 FOR UPDATE
-		`, orderID, id.StoreID).Scan(&ownerID, &status, &total, &currency)
+		`, orderID, id.StoreID).Scan(&ownerID, &status, &total, &currency, &resExpiresAt)
 		if err != nil {
 			return 0, nil, apperror.NotFound("Order not found")
 		}
@@ -498,6 +504,9 @@ func (h *OrderHandler) PayOrder(w http.ResponseWriter, r *http.Request) {
 		}
 		if status != "pending_payment" {
 			return 0, nil, apperror.Conflict("INVALID_ORDER_STATE", "Order is not pending_payment")
+		}
+		if resExpiresAt != nil && time.Now().UTC().After(*resExpiresAt) {
+			return 0, nil, apperror.Conflict("RESERVATION_EXPIRED", "Stock reservation has expired; please cancel and place a new order")
 		}
 
 		rows, err := tx.Query(r.Context(), `
@@ -521,17 +530,13 @@ func (h *OrderHandler) PayOrder(w http.ResponseWriter, r *http.Request) {
 		}
 		rows.Close()
 
-		// Fulfill every reservation in the Inventory Service (deducts on_hand & reserved)
+		// Fulfill every reservation in the Inventory Service (deducts on_hand & reserved; available already decremented at checkout)
 		for idx, it := range items {
 			if it.resID != nil {
 				fulfillKey := fmt.Sprintf("pay-%s-%d", idemKey, idx)
 				if err := h.Inv.FulfillReservation(r.Context(), fulfillKey, *it.resID); err != nil {
 					return 0, nil, err
 				}
-				_, _ = tx.Exec(r.Context(), `
-					UPDATE storefront_listings SET cached_available = GREATEST(0, cached_available - $1), updated_at = NOW()
-					WHERE id = $2
-				`, it.qty, it.listingID)
 			}
 		}
 
@@ -596,14 +601,29 @@ func (h *OrderHandler) CancelOrder(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if status == "pending_payment" {
-			rows, _ := tx.Query(r.Context(), `SELECT inventory_reservation_id FROM order_items WHERE order_id = $1`, orderID)
+			rows, _ := tx.Query(r.Context(), `SELECT inventory_reservation_id, listing_id, quantity FROM order_items WHERE order_id = $1`, orderID)
+			type relItem struct {
+				resID     *uuid.UUID
+				listingID uuid.UUID
+				qty       int
+			}
+			var relItems []relItem
 			for rows.Next() {
-				var resID *uuid.UUID
-				if rows.Scan(&resID) == nil && resID != nil {
-					_ = h.Inv.ReleaseReservation(r.Context(), *resID)
+				var it relItem
+				if rows.Scan(&it.resID, &it.listingID, &it.qty) == nil {
+					relItems = append(relItems, it)
 				}
 			}
 			rows.Close()
+			for _, it := range relItems {
+				if it.resID != nil {
+					_ = h.Inv.ReleaseReservation(r.Context(), *it.resID)
+				}
+				_, _ = tx.Exec(r.Context(), `
+					UPDATE storefront_listings SET cached_available = cached_available + $1, updated_at = NOW()
+					WHERE id = $2
+				`, it.qty, it.listingID)
+			}
 		} else {
 			_, _ = tx.Exec(r.Context(), `UPDATE payments SET status = 'refunded' WHERE order_id = $1 AND status = 'captured'`, orderID)
 		}
@@ -625,11 +645,40 @@ func (h *OrderHandler) CancelOrder(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func parseFlexibleTime(raw string, endOfDay bool) *time.Time {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return &t
+	}
+	if t, err := time.Parse("2006-01-02", s); err == nil {
+		if endOfDay {
+			t = t.Add(24*time.Hour - time.Nanosecond)
+		}
+		return &t
+	}
+	return nil
+}
+
 func (h *OrderHandler) ListOrders(w http.ResponseWriter, r *http.Request) {
 	reqID := middleware.RequestIDFromContext(r.Context())
 	id, _ := auth.FromContext(r.Context())
-	limit := parseLimit(r.URL.Query().Get("limit"), 50, 100)
-	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
+	q := r.URL.Query()
+	limit := parseLimit(q.Get("limit"), 50, 200)
+	offset := 0
+	if rawOff := strings.TrimSpace(q.Get("offset")); rawOff != "" {
+		if n, err := strconv.Atoi(rawOff); err == nil && n > 0 {
+			offset = n
+		}
+	}
+	statusFilter := strings.TrimSpace(q.Get("status"))
+	search := strings.TrimSpace(q.Get("q"))
+	promoFilter := strings.ToUpper(strings.TrimSpace(q.Get("promo_code")))
+	fromTime := parseFlexibleTime(q.Get("from"), false)
+	toTime := parseFlexibleTime(q.Get("to"), true)
+	includeItems := strings.EqualFold(q.Get("include_items"), "true")
 
 	var userFilter *uuid.UUID
 	if !id.IsStaff() {
@@ -641,26 +690,72 @@ func (h *OrderHandler) ListOrders(w http.ResponseWriter, r *http.Request) {
 		userFilter = &u
 	}
 
+	var totalCount int
+	_ = h.Pool.QueryRow(r.Context(), `
+		SELECT COUNT(*)
+		FROM orders o
+		JOIN users u ON u.id = o.user_id
+		WHERE o.store_id = $1
+		  AND ($2::uuid IS NULL OR o.user_id = $2)
+		  AND ($3 = '' OR o.status = $3)
+		  AND ($4 = '' OR o.promo_code = $4)
+		  AND ($5::timestamptz IS NULL OR o.created_at >= $5)
+		  AND ($6::timestamptz IS NULL OR o.created_at <= $6)
+		  AND ($7 = '' OR o.order_number ILIKE '%' || $7 || '%' OR u.email ILIKE '%' || $7 || '%' OR u.full_name ILIKE '%' || $7 || '%'
+		       OR EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.id AND (oi.sku ILIKE '%' || $7 || '%' OR oi.title ILIKE '%' || $7 || '%')))
+	`, id.StoreID, userFilter, statusFilter, promoFilter, fromTime, toTime, search).Scan(&totalCount)
+
 	rows, err := h.Pool.Query(r.Context(), `
-		SELECT id, order_number, user_id, status, promo_code, subtotal::float8, discount_amount::float8,
-		       tax_amount::float8, shipping_amount::float8, total_amount::float8, currency, reservation_expires_at, created_at
-		FROM orders
-		WHERE store_id = $1
-		  AND ($2::uuid IS NULL OR user_id = $2)
-		  AND ($3 = '' OR status = $3)
-		ORDER BY created_at DESC
-		LIMIT $4
-	`, id.StoreID, userFilter, statusFilter, limit)
+		SELECT o.id, o.order_number, o.user_id, u.full_name, u.email, o.status, o.promo_code,
+		       o.subtotal::float8, o.discount_amount::float8, o.tax_amount::float8,
+		       o.shipping_amount::float8, o.total_amount::float8, o.currency, o.shipping_address,
+		       o.reservation_expires_at, o.created_at, o.updated_at,
+		       COALESCE((SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id), 0) AS item_count,
+		       COALESCE((SELECT SUM(oi.quantity) FROM order_items oi WHERE oi.order_id = o.id), 0) AS units_count,
+		       COALESCE(p.method, '') AS payment_method,
+		       COALESCE(p.last4, '') AS payment_last4,
+		       COALESCE(p.provider_ref, '') AS payment_ref,
+		       COALESCE(p.status, '') AS payment_status
+		FROM orders o
+		JOIN users u ON u.id = o.user_id
+		LEFT JOIN LATERAL (
+			SELECT method, last4, provider_ref, status
+			FROM payments WHERE order_id = o.id ORDER BY created_at DESC LIMIT 1
+		) p ON TRUE
+		WHERE o.store_id = $1
+		  AND ($2::uuid IS NULL OR o.user_id = $2)
+		  AND ($3 = '' OR o.status = $3)
+		  AND ($4 = '' OR o.promo_code = $4)
+		  AND ($5::timestamptz IS NULL OR o.created_at >= $5)
+		  AND ($6::timestamptz IS NULL OR o.created_at <= $6)
+		  AND ($7 = '' OR o.order_number ILIKE '%' || $7 || '%' OR u.email ILIKE '%' || $7 || '%' OR u.full_name ILIKE '%' || $7 || '%'
+		       OR EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.id AND (oi.sku ILIKE '%' || $7 || '%' OR oi.title ILIKE '%' || $7 || '%')))
+		ORDER BY o.created_at DESC
+		LIMIT $8 OFFSET $9
+	`, id.StoreID, userFilter, statusFilter, promoFilter, fromTime, toTime, search, limit, offset)
 	if err != nil {
 		apperror.WriteProblem(w, r, err, reqID)
 		return
 	}
 	defer rows.Close()
 
+	type ordItem struct {
+		ID                 uuid.UUID `json:"id"`
+		ListingID          uuid.UUID `json:"listing_id"`
+		InventoryProductID uuid.UUID `json:"inventory_product_id"`
+		SKU                string    `json:"sku"`
+		Title              string    `json:"title"`
+		Category           string    `json:"category"`
+		UnitPrice          float64   `json:"unit_price"`
+		Quantity           int       `json:"quantity"`
+		LineTotal          float64   `json:"line_total"`
+	}
 	type ord struct {
 		ID                   uuid.UUID  `json:"id"`
 		OrderNumber          string     `json:"order_number"`
 		UserID               uuid.UUID  `json:"user_id"`
+		CustomerName         string     `json:"customer_name"`
+		CustomerEmail        string     `json:"customer_email"`
 		Status               string     `json:"status"`
 		PromoCode            string     `json:"promo_code"`
 		Subtotal             float64    `json:"subtotal"`
@@ -669,20 +764,67 @@ func (h *OrderHandler) ListOrders(w http.ResponseWriter, r *http.Request) {
 		ShippingAmount       float64    `json:"shipping_amount"`
 		TotalAmount          float64    `json:"total_amount"`
 		Currency             string     `json:"currency"`
+		ShippingAddress      any        `json:"shipping_address"`
 		ReservationExpiresAt *time.Time `json:"reservation_expires_at"`
 		CreatedAt            time.Time  `json:"created_at"`
+		UpdatedAt            time.Time  `json:"updated_at"`
+		ItemCount            int        `json:"item_count"`
+		UnitsCount           int        `json:"units_count"`
+		PaymentMethod        string     `json:"payment_method,omitempty"`
+		PaymentLast4         string     `json:"payment_last4,omitempty"`
+		PaymentRef           string     `json:"payment_ref,omitempty"`
+		PaymentStatus        string     `json:"payment_status,omitempty"`
+		Items                []ordItem  `json:"items,omitempty"`
 	}
 	out := make([]ord, 0)
+	orderIDs := make([]uuid.UUID, 0)
 	for rows.Next() {
 		var o ord
-		if err := rows.Scan(&o.ID, &o.OrderNumber, &o.UserID, &o.Status, &o.PromoCode, &o.Subtotal, &o.DiscountAmount,
-			&o.TaxAmount, &o.ShippingAmount, &o.TotalAmount, &o.Currency, &o.ReservationExpiresAt, &o.CreatedAt); err != nil {
+		if err := rows.Scan(&o.ID, &o.OrderNumber, &o.UserID, &o.CustomerName, &o.CustomerEmail, &o.Status, &o.PromoCode,
+			&o.Subtotal, &o.DiscountAmount, &o.TaxAmount, &o.ShippingAmount, &o.TotalAmount, &o.Currency, &o.ShippingAddress,
+			&o.ReservationExpiresAt, &o.CreatedAt, &o.UpdatedAt, &o.ItemCount, &o.UnitsCount,
+			&o.PaymentMethod, &o.PaymentLast4, &o.PaymentRef, &o.PaymentStatus); err != nil {
 			apperror.WriteProblem(w, r, err, reqID)
 			return
 		}
 		out = append(out, o)
+		orderIDs = append(orderIDs, o.ID)
 	}
-	middleware.WriteJSON(w, http.StatusOK, map[string]any{"items": out, "limit": limit})
+
+	if includeItems && len(orderIDs) > 0 {
+		itemRows, err := h.Pool.Query(r.Context(), `
+			SELECT oi.order_id, oi.id, oi.listing_id, oi.inventory_product_id, oi.sku, oi.title,
+			       COALESCE(sl.category, 'general') AS category, oi.unit_price::float8, oi.quantity, oi.line_total::float8
+			FROM order_items oi
+			LEFT JOIN storefront_listings sl ON sl.id = oi.listing_id
+			WHERE oi.order_id = ANY($1)
+			ORDER BY oi.id ASC
+		`, orderIDs)
+		if err == nil {
+			byOrder := make(map[uuid.UUID][]ordItem, len(orderIDs))
+			for itemRows.Next() {
+				var oid uuid.UUID
+				var it ordItem
+				if itemRows.Scan(&oid, &it.ID, &it.ListingID, &it.InventoryProductID, &it.SKU, &it.Title, &it.Category, &it.UnitPrice, &it.Quantity, &it.LineTotal) == nil {
+					byOrder[oid] = append(byOrder[oid], it)
+				}
+			}
+			itemRows.Close()
+			for i := range out {
+				out[i].Items = byOrder[out[i].ID]
+				if out[i].Items == nil {
+					out[i].Items = make([]ordItem, 0)
+				}
+			}
+		}
+	}
+
+	middleware.WriteJSON(w, http.StatusOK, map[string]any{
+		"items":       out,
+		"total_count": totalCount,
+		"limit":       limit,
+		"offset":      offset,
+	})
 }
 
 func (h *OrderHandler) GetOrder(w http.ResponseWriter, r *http.Request) {
@@ -695,17 +837,21 @@ func (h *OrderHandler) GetOrder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var userID uuid.UUID
-	var orderNumber, status, promoCode, currency string
+	var orderNumber, customerName, customerEmail, status, promoCode, currency string
 	var subtotal, discount, tax, shipping, total float64
 	var shipAddr any
 	var resExp *time.Time
-	var createdAt time.Time
+	var createdAt, updatedAt time.Time
 
 	err = h.Pool.QueryRow(r.Context(), `
-		SELECT order_number, user_id, status, promo_code, subtotal::float8, discount_amount::float8,
-		       tax_amount::float8, shipping_amount::float8, total_amount::float8, currency, shipping_address, reservation_expires_at, created_at
-		FROM orders WHERE id = $1 AND store_id = $2
-	`, orderID, id.StoreID).Scan(&orderNumber, &userID, &status, &promoCode, &subtotal, &discount, &tax, &shipping, &total, &currency, &shipAddr, &resExp, &createdAt)
+		SELECT o.order_number, o.user_id, u.full_name, u.email, o.status, o.promo_code,
+		       o.subtotal::float8, o.discount_amount::float8, o.tax_amount::float8, o.shipping_amount::float8,
+		       o.total_amount::float8, o.currency, o.shipping_address, o.reservation_expires_at, o.created_at, o.updated_at
+		FROM orders o
+		JOIN users u ON u.id = o.user_id
+		WHERE o.id = $1 AND o.store_id = $2
+	`, orderID, id.StoreID).Scan(&orderNumber, &userID, &customerName, &customerEmail, &status, &promoCode,
+		&subtotal, &discount, &tax, &shipping, &total, &currency, &shipAddr, &resExp, &createdAt, &updatedAt)
 	if err != nil {
 		apperror.WriteProblem(w, r, apperror.NotFound("Order not found"), reqID)
 		return
@@ -740,12 +886,49 @@ func (h *OrderHandler) GetOrder(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var payment map[string]any
+	var payID uuid.UUID
+	var payMethod, payRef, payLast4, payStatus string
+	var payAmount float64
+	var payCreatedAt time.Time
+	if err := h.Pool.QueryRow(r.Context(), `
+		SELECT id, method, provider_ref, last4, amount::float8, status, created_at
+		FROM payments WHERE order_id = $1 ORDER BY created_at DESC LIMIT 1
+	`, orderID).Scan(&payID, &payMethod, &payRef, &payLast4, &payAmount, &payStatus, &payCreatedAt); err == nil {
+		payment = map[string]any{
+			"id": payID, "method": payMethod, "provider_ref": payRef, "last4": payLast4,
+			"amount": payAmount, "status": payStatus, "created_at": payCreatedAt,
+		}
+	}
+
+	type evt struct {
+		ID        uuid.UUID `json:"id"`
+		EventType string    `json:"event_type"`
+		ActorID   string    `json:"actor_id"`
+		CreatedAt time.Time `json:"created_at"`
+	}
+	events := make([]evt, 0)
+	if evRows, err := h.Pool.Query(r.Context(), `
+		SELECT id, event_type, actor_id, created_at
+		FROM order_events WHERE order_id = $1 ORDER BY created_at ASC
+	`, orderID); err == nil {
+		for evRows.Next() {
+			var e evt
+			if evRows.Scan(&e.ID, &e.EventType, &e.ActorID, &e.CreatedAt) == nil {
+				events = append(events, e)
+			}
+		}
+		evRows.Close()
+	}
+
 	middleware.WriteJSON(w, http.StatusOK, map[string]any{
-		"id": orderID, "order_number": orderNumber, "user_id": userID, "status": status,
+		"id": orderID, "order_number": orderNumber, "user_id": userID,
+		"customer_name": customerName, "customer_email": customerEmail, "status": status,
 		"promo_code": promoCode, "subtotal": subtotal, "discount_amount": discount,
 		"tax_amount": tax, "shipping_amount": shipping, "total_amount": total,
 		"currency": currency, "shipping_address": shipAddr, "reservation_expires_at": resExp,
-		"created_at": createdAt, "items": items,
+		"created_at": createdAt, "updated_at": updatedAt,
+		"items": items, "payment": payment, "events": events,
 	})
 }
 

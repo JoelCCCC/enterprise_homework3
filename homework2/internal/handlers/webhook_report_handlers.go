@@ -5,12 +5,16 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +25,8 @@ import (
 	"inventory-api/internal/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+var serviceStartedAt = time.Now().UTC()
 
 type WebhookDispatcher struct {
 	Pool   *pgxpool.Pool
@@ -246,7 +252,18 @@ func (h *ReportHandler) LowStockReport(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, it)
 	}
-	middleware.WriteJSON(w, http.StatusOK, map[string]any{"items": out})
+	if strings.EqualFold(r.URL.Query().Get("format"), "csv") {
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="low-stock-report.csv"`)
+		cw := csv.NewWriter(w)
+		_ = cw.Write([]string{"product_id", "sku", "name", "reorder_point", "total_available"})
+		for _, it := range out {
+			_ = cw.Write([]string{it.ProductID.String(), it.SKU, it.Name, strconv.Itoa(it.ReorderPoint), strconv.Itoa(it.TotalAvailable)})
+		}
+		cw.Flush()
+		return
+	}
+	middleware.WriteJSON(w, http.StatusOK, map[string]any{"items": out, "generated_at": time.Now().UTC()})
 }
 
 func (h *ReportHandler) ValuationReport(w http.ResponseWriter, r *http.Request) {
@@ -284,7 +301,18 @@ func (h *ReportHandler) ValuationReport(w http.ResponseWriter, r *http.Request) 
 		grandTotal += rItem.TotalValue
 		out = append(out, rItem)
 	}
-	middleware.WriteJSON(w, http.StatusOK, map[string]any{"total_valuation": grandTotal, "by_location": out})
+	if strings.EqualFold(r.URL.Query().Get("format"), "csv") {
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="valuation-report.csv"`)
+		cw := csv.NewWriter(w)
+		_ = cw.Write([]string{"location_code", "location_name", "total_units", "total_value"})
+		for _, rItem := range out {
+			_ = cw.Write([]string{rItem.LocationCode, rItem.LocationName, strconv.Itoa(rItem.TotalUnits), fmt.Sprintf("%.2f", rItem.TotalValue)})
+		}
+		cw.Flush()
+		return
+	}
+	middleware.WriteJSON(w, http.StatusOK, map[string]any{"total_valuation": math.Round(grandTotal*100) / 100, "by_location": out, "generated_at": time.Now().UTC()})
 }
 
 func (h *ReportHandler) DeadStockReport(w http.ResponseWriter, r *http.Request) {
@@ -322,7 +350,22 @@ func (h *ReportHandler) DeadStockReport(w http.ResponseWriter, r *http.Request) 
 		}
 		out = append(out, it)
 	}
-	middleware.WriteJSON(w, http.StatusOK, map[string]any{"items": out})
+	if strings.EqualFold(r.URL.Query().Get("format"), "csv") {
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="dead-stock-report.csv"`)
+		cw := csv.NewWriter(w)
+		_ = cw.Write([]string{"product_id", "sku", "name", "on_hand", "last_movement_at"})
+		for _, it := range out {
+			last := ""
+			if it.LastMovementAt != nil {
+				last = it.LastMovementAt.UTC().Format(time.RFC3339)
+			}
+			_ = cw.Write([]string{it.ProductID.String(), it.SKU, it.Name, strconv.Itoa(it.OnHand), last})
+		}
+		cw.Flush()
+		return
+	}
+	middleware.WriteJSON(w, http.StatusOK, map[string]any{"items": out, "generated_at": time.Now().UTC()})
 }
 
 func (h *ReportHandler) TurnoverReport(w http.ResponseWriter, r *http.Request) {
@@ -362,7 +405,310 @@ func (h *ReportHandler) TurnoverReport(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, it)
 	}
-	middleware.WriteJSON(w, http.StatusOK, map[string]any{"items": out})
+	if strings.EqualFold(r.URL.Query().Get("format"), "csv") {
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="turnover-report.csv"`)
+		cw := csv.NewWriter(w)
+		_ = cw.Write([]string{"sku", "name", "units_out_30d", "current_on_hand", "turnover_ratio_30d"})
+		for _, it := range out {
+			_ = cw.Write([]string{it.SKU, it.Name, strconv.Itoa(it.UnitsOut30d), strconv.Itoa(it.CurrentOnHand), fmt.Sprintf("%.2f", it.TurnoverRatio)})
+		}
+		cw.Flush()
+		return
+	}
+	middleware.WriteJSON(w, http.StatusOK, map[string]any{"items": out, "generated_at": time.Now().UTC()})
+}
+
+// SystemReport returns an operational health and inventory telemetry snapshot.
+func (h *ReportHandler) SystemReport(w http.ResponseWriter, r *http.Request) {
+	id, _ := auth.FromContext(r.Context())
+
+	var totalProducts, totalLocations, totalSuppliers, totalUsers int
+	_ = h.Pool.QueryRow(r.Context(), `SELECT COUNT(*) FROM products WHERE organization_id = $1 AND deleted_at IS NULL`, id.OrgID).Scan(&totalProducts)
+	_ = h.Pool.QueryRow(r.Context(), `SELECT COUNT(*) FROM locations WHERE organization_id = $1 AND deleted_at IS NULL`, id.OrgID).Scan(&totalLocations)
+	_ = h.Pool.QueryRow(r.Context(), `SELECT COUNT(*) FROM suppliers WHERE organization_id = $1`, id.OrgID).Scan(&totalSuppliers)
+	_ = h.Pool.QueryRow(r.Context(), `SELECT COUNT(*) FROM users WHERE organization_id = $1 AND is_active = TRUE`, id.OrgID).Scan(&totalUsers)
+
+	var totalOnHand, totalReserved, totalAvailable int
+	var totalValuation float64
+	_ = h.Pool.QueryRow(r.Context(), `
+		SELECT COALESCE(SUM(sl.on_hand), 0),
+		       COALESCE(SUM(sl.reserved), 0),
+		       COALESCE(SUM(sl.available), 0),
+		       COALESCE(SUM(sl.on_hand * p.unit_cost), 0)::float8
+		FROM stock_levels sl
+		JOIN products p ON p.id = sl.product_id
+		WHERE sl.organization_id = $1 AND p.deleted_at IS NULL
+	`, id.OrgID).Scan(&totalOnHand, &totalReserved, &totalAvailable, &totalValuation)
+
+	var lowStockCount, deadStockCount int
+	_ = h.Pool.QueryRow(r.Context(), `
+		SELECT COUNT(*) FROM (
+			SELECT p.id
+			FROM products p
+			LEFT JOIN stock_levels sl ON sl.product_id = p.id AND sl.organization_id = p.organization_id
+			WHERE p.organization_id = $1 AND p.deleted_at IS NULL
+			GROUP BY p.id, p.reorder_point
+			HAVING COALESCE(SUM(sl.available), 0) <= p.reorder_point
+		) sub
+	`, id.OrgID).Scan(&lowStockCount)
+	_ = h.Pool.QueryRow(r.Context(), `
+		SELECT COUNT(*) FROM (
+			SELECT p.id
+			FROM products p
+			JOIN stock_levels sl ON sl.product_id = p.id AND sl.organization_id = p.organization_id
+			LEFT JOIN stock_ledger led ON led.product_id = p.id AND led.organization_id = p.organization_id AND led.quantity_delta < 0
+			WHERE p.organization_id = $1 AND p.deleted_at IS NULL
+			GROUP BY p.id
+			HAVING COALESCE(SUM(sl.on_hand), 0) > 0
+			   AND (MAX(led.created_at) IS NULL OR MAX(led.created_at) < NOW() - INTERVAL '90 days')
+		) sub
+	`, id.OrgID).Scan(&deadStockCount)
+
+	var resActive, resFulfilled, resReleased, resExpired int
+	_ = h.Pool.QueryRow(r.Context(), `
+		SELECT COUNT(*) FILTER (WHERE status = 'active'),
+		       COUNT(*) FILTER (WHERE status = 'fulfilled'),
+		       COUNT(*) FILTER (WHERE status = 'released'),
+		       COUNT(*) FILTER (WHERE status = 'expired')
+		FROM reservations WHERE organization_id = $1
+	`, id.OrgID).Scan(&resActive, &resFulfilled, &resReleased, &resExpired)
+
+	var poSubmitted, poPartial, poReceived int
+	_ = h.Pool.QueryRow(r.Context(), `
+		SELECT COUNT(*) FILTER (WHERE status = 'submitted'),
+		       COUNT(*) FILTER (WHERE status = 'partially_received'),
+		       COUNT(*) FILTER (WHERE status = 'received')
+		FROM purchase_orders WHERE organization_id = $1
+	`, id.OrgID).Scan(&poSubmitted, &poPartial, &poReceived)
+
+	var whActive, whDelivered, whPending, whFailed int
+	_ = h.Pool.QueryRow(r.Context(), `SELECT COUNT(*) FROM webhook_endpoints WHERE organization_id = $1 AND is_active = TRUE`, id.OrgID).Scan(&whActive)
+	_ = h.Pool.QueryRow(r.Context(), `
+		SELECT COUNT(*) FILTER (WHERE status = 'delivered'),
+		       COUNT(*) FILTER (WHERE status = 'pending'),
+		       COUNT(*) FILTER (WHERE status = 'failed')
+		FROM webhook_deliveries WHERE organization_id = $1
+	`, id.OrgID).Scan(&whDelivered, &whPending, &whFailed)
+
+	var audit24h, ledger24h, activeAPIKeys int
+	_ = h.Pool.QueryRow(r.Context(), `SELECT COUNT(*) FROM audit_logs WHERE organization_id = $1 AND created_at >= NOW() - INTERVAL '24 hours'`, id.OrgID).Scan(&audit24h)
+	_ = h.Pool.QueryRow(r.Context(), `SELECT COUNT(*) FROM stock_ledger WHERE organization_id = $1 AND created_at >= NOW() - INTERVAL '24 hours'`, id.OrgID).Scan(&ledger24h)
+	_ = h.Pool.QueryRow(r.Context(), `SELECT COUNT(*) FROM api_keys WHERE organization_id = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())`, id.OrgID).Scan(&activeAPIKeys)
+
+	stat := h.Pool.Stat()
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+	now := time.Now().UTC()
+
+	type sysAlert struct {
+		Severity string `json:"severity"`
+		Code     string `json:"code"`
+		Title    string `json:"title"`
+		Detail   string `json:"detail"`
+	}
+	alerts := make([]sysAlert, 0)
+	if lowStockCount > 0 {
+		alerts = append(alerts, sysAlert{
+			Severity: "warning",
+			Code:     "LOW_STOCK_PRODUCTS",
+			Title:    fmt.Sprintf("%d SKU(s) at or below reorder point", lowStockCount),
+			Detail:   "Review the Low Stock report and create inbound purchase orders to replenish inventory.",
+		})
+	}
+	if whFailed > 0 {
+		alerts = append(alerts, sysAlert{
+			Severity: "warning",
+			Code:     "FAILED_WEBHOOKS",
+			Title:    fmt.Sprintf("%d webhook delivery failure(s)", whFailed),
+			Detail:   "Check downstream webhook endpoints and HMAC secrets.",
+		})
+	}
+	if deadStockCount > 0 {
+		alerts = append(alerts, sysAlert{
+			Severity: "info",
+			Code:     "DEAD_STOCK_DETECTED",
+			Title:    fmt.Sprintf("%d SKU(s) with no outbound movement in 90+ days", deadStockCount),
+			Detail:   "Consider promotional discounts or warehouse redistribution.",
+		})
+	}
+
+	if strings.EqualFold(r.URL.Query().Get("format"), "csv") {
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="inventory-system-report.csv"`)
+		cw := csv.NewWriter(w)
+		_ = cw.Write([]string{"metric", "value"})
+		csvRows := [][]string{
+			{"service_status", "healthy"},
+			{"uptime_seconds", strconv.FormatInt(int64(now.Sub(serviceStartedAt).Seconds()), 10)},
+			{"total_products", strconv.Itoa(totalProducts)},
+			{"total_locations", strconv.Itoa(totalLocations)},
+			{"total_suppliers", strconv.Itoa(totalSuppliers)},
+			{"total_on_hand", strconv.Itoa(totalOnHand)},
+			{"total_reserved", strconv.Itoa(totalReserved)},
+			{"total_available", strconv.Itoa(totalAvailable)},
+			{"total_valuation", fmt.Sprintf("%.2f", totalValuation)},
+			{"low_stock_count", strconv.Itoa(lowStockCount)},
+			{"dead_stock_count", strconv.Itoa(deadStockCount)},
+			{"reservations_active", strconv.Itoa(resActive)},
+			{"reservations_fulfilled", strconv.Itoa(resFulfilled)},
+			{"reservations_released", strconv.Itoa(resReleased)},
+			{"reservations_expired", strconv.Itoa(resExpired)},
+			{"purchase_orders_open", strconv.Itoa(poSubmitted + poPartial)},
+			{"purchase_orders_received", strconv.Itoa(poReceived)},
+			{"webhooks_delivered", strconv.Itoa(whDelivered)},
+			{"webhooks_failed", strconv.Itoa(whFailed)},
+		}
+		for _, row := range csvRows {
+			_ = cw.Write(row)
+		}
+		cw.Flush()
+		return
+	}
+
+	middleware.WriteJSON(w, http.StatusOK, map[string]any{
+		"generated_at": now,
+		"service": map[string]any{
+			"name":           "inventory-api",
+			"status":         "healthy",
+			"started_at":     serviceStartedAt,
+			"uptime_seconds": int64(now.Sub(serviceStartedAt).Seconds()),
+			"go_version":     runtime.Version(),
+			"goroutines":     runtime.NumGoroutine(),
+			"mem_alloc_mb":   math.Round((float64(mem.Alloc)/(1024*1024))*100) / 100,
+		},
+		"database": map[string]any{
+			"status":         "up",
+			"acquired_conns": stat.AcquiredConns(),
+			"idle_conns":     stat.IdleConns(),
+			"total_conns":    stat.TotalConns(),
+			"max_conns":      stat.MaxConns(),
+		},
+		"inventory": map[string]any{
+			"total_products":   totalProducts,
+			"total_locations":  totalLocations,
+			"total_suppliers":  totalSuppliers,
+			"total_users":      totalUsers,
+			"active_api_keys":  activeAPIKeys,
+			"total_on_hand":    totalOnHand,
+			"total_reserved":   totalReserved,
+			"total_available":  totalAvailable,
+			"total_valuation":  math.Round(totalValuation*100) / 100,
+			"low_stock_count":  lowStockCount,
+			"dead_stock_count": deadStockCount,
+		},
+		"reservations": map[string]any{
+			"active":    resActive,
+			"fulfilled": resFulfilled,
+			"released":  resReleased,
+			"expired":   resExpired,
+			"total":     resActive + resFulfilled + resReleased + resExpired,
+		},
+		"purchase_orders": map[string]any{
+			"submitted":          poSubmitted,
+			"partially_received": poPartial,
+			"received":           poReceived,
+			"total":              poSubmitted + poPartial + poReceived,
+		},
+		"webhooks": map[string]any{
+			"active_endpoints": whActive,
+			"delivered":        whDelivered,
+			"pending":          whPending,
+			"failed":           whFailed,
+		},
+		"activity_24h": map[string]any{
+			"audit_events":     audit24h,
+			"ledger_movements": ledger24h,
+		},
+		"alerts": alerts,
+	})
+}
+
+// OrdersReport pulls outbound order reservations for reporting and CSV export.
+func (h *ReportHandler) OrdersReport(w http.ResponseWriter, r *http.Request) {
+	reqID := middleware.RequestIDFromContext(r.Context())
+	id, _ := auth.FromContext(r.Context())
+	q := r.URL.Query()
+	statusFilter := strings.TrimSpace(q.Get("status"))
+	search := strings.TrimSpace(q.Get("q"))
+	limit := parseLimit(q.Get("limit"), 100, 200)
+
+	rows, err := h.Pool.Query(r.Context(), `
+		SELECT r.id, r.order_reference, p.sku, p.name, l.code, l.name, r.quantity,
+		       (r.quantity * p.unit_cost)::float8 AS est_cost, r.status, r.expires_at, r.created_at
+		FROM reservations r
+		JOIN products p ON p.id = r.product_id
+		JOIN locations l ON l.id = r.location_id
+		WHERE r.organization_id = $1
+		  AND ($2 = '' OR r.status = $2)
+		  AND ($3 = '' OR r.order_reference ILIKE '%' || $3 || '%' OR p.sku ILIKE '%' || $3 || '%' OR p.name ILIKE '%' || $3 || '%')
+		ORDER BY r.created_at DESC
+		LIMIT $4
+	`, id.OrgID, statusFilter, search, limit)
+	if err != nil {
+		apperror.WriteProblem(w, r, err, reqID)
+		return
+	}
+	defer rows.Close()
+
+	type resOrder struct {
+		ID             uuid.UUID `json:"id"`
+		OrderReference string    `json:"order_reference"`
+		SKU            string    `json:"sku"`
+		ProductName    string    `json:"product_name"`
+		LocationCode   string    `json:"location_code"`
+		LocationName   string    `json:"location_name"`
+		Quantity       int       `json:"quantity"`
+		EstimatedCost  float64   `json:"estimated_cost"`
+		Status         string    `json:"status"`
+		ExpiresAt      time.Time `json:"expires_at"`
+		CreatedAt      time.Time `json:"created_at"`
+	}
+	out := make([]resOrder, 0)
+	totalUnits := 0
+	totalCost := 0.0
+	statusCounts := map[string]int{"active": 0, "fulfilled": 0, "released": 0, "expired": 0}
+	for rows.Next() {
+		var it resOrder
+		if err := rows.Scan(&it.ID, &it.OrderReference, &it.SKU, &it.ProductName, &it.LocationCode, &it.LocationName,
+			&it.Quantity, &it.EstimatedCost, &it.Status, &it.ExpiresAt, &it.CreatedAt); err != nil {
+			apperror.WriteProblem(w, r, err, reqID)
+			return
+		}
+		it.EstimatedCost = math.Round(it.EstimatedCost*100) / 100
+		totalUnits += it.Quantity
+		totalCost += it.EstimatedCost
+		statusCounts[it.Status]++
+		out = append(out, it)
+	}
+
+	if strings.EqualFold(q.Get("format"), "csv") {
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="inventory-orders-report.csv"`)
+		cw := csv.NewWriter(w)
+		_ = cw.Write([]string{"reservation_id", "order_reference", "sku", "product_name", "location_code", "quantity", "estimated_cost", "status", "expires_at", "created_at"})
+		for _, it := range out {
+			_ = cw.Write([]string{
+				it.ID.String(), it.OrderReference, it.SKU, it.ProductName, it.LocationCode,
+				strconv.Itoa(it.Quantity), fmt.Sprintf("%.2f", it.EstimatedCost), it.Status,
+				it.ExpiresAt.UTC().Format(time.RFC3339), it.CreatedAt.UTC().Format(time.RFC3339),
+			})
+		}
+		cw.Flush()
+		return
+	}
+
+	middleware.WriteJSON(w, http.StatusOK, map[string]any{
+		"generated_at": time.Now().UTC(),
+		"summary": map[string]any{
+			"total_records":        len(out),
+			"total_units":          totalUnits,
+			"total_estimated_cost": math.Round(totalCost*100) / 100,
+			"status_counts":        statusCounts,
+		},
+		"items": out,
+		"limit": limit,
+	})
 }
 
 func (h *ReportHandler) Live(w http.ResponseWriter, r *http.Request) {

@@ -1,0 +1,169 @@
+{% extends "reports/base.html" %}
+{% block title %}Orders Pull &amp; Report{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Orders Pull &amp; Fulfillment Report</h1>
+    <p>Pull live orders directly from the Storefront API with full customer, line-item, payment, and shipping details.</p>
+  </div>
+  <div class="header-actions no-print">
+    <form method="post" action="{% url 'reports:orders' %}" style="margin:0;">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="pull" />
+      <button type="submit" class="btn btn-primary">↻ Pull Orders from Storefront API</button>
+    </form>
+    <a class="btn" href="{% url 'reports:orders' %}?q={{ q }}&status={{ status }}&promo_code={{ promo_code }}&from={{ from_str }}&to={{ to_str }}&format=csv">⬇ Export CSV</a>
+    <a class="btn" href="{% url 'reports:orders' %}?q={{ q }}&status={{ status }}&promo_code={{ promo_code }}&from={{ from_str }}&to={{ to_str }}&format=json" target="_blank">JSON</a>
+  </div>
+</div>
+
+<div class="stack">
+  <section class="card no-print">
+    <form method="get" action="{% url 'reports:orders' %}" class="filter-bar">
+      <div class="field" style="flex:1; min-width:200px;">
+        <label for="o-q">Search Order #, Customer, Email, Ref</label>
+        <input id="o-q" name="q" value="{{ q }}" placeholder="ORD-, customer@shop.local..." />
+      </div>
+      <div class="field">
+        <label for="o-status">Status</label>
+        <select id="o-status" name="status">
+          <option value="">All Statuses</option>
+          <option value="fulfilled" {% if status == 'fulfilled' %}selected{% endif %}>Fulfilled</option>
+          <option value="paid" {% if status == 'paid' %}selected{% endif %}>Paid</option>
+          <option value="pending_payment" {% if status == 'pending_payment' %}selected{% endif %}>Pending Payment</option>
+          <option value="cancelled" {% if status == 'cancelled' %}selected{% endif %}>Cancelled</option>
+          <option value="refunded" {% if status == 'refunded' %}selected{% endif %}>Refunded</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="o-promo">Promo Code</label>
+        <input id="o-promo" name="promo_code" value="{{ promo_code }}" placeholder="WELCOME10" style="width:130px; text-transform:uppercase;" />
+      </div>
+      <div class="field">
+        <label for="o-from">From</label>
+        <input id="o-from" type="date" name="from" value="{{ from_str }}" />
+      </div>
+      <div class="field">
+        <label for="o-to">To</label>
+        <input id="o-to" type="date" name="to" value="{{ to_str }}" />
+      </div>
+      <button type="submit" class="btn btn-primary">Filter</button>
+      <a class="btn" href="{% url 'reports:orders' %}">Reset</a>
+    </form>
+  </section>
+
+  <section class="grid grid-4" aria-label="Order Summary">
+    <div class="card">
+      <div class="kpi-label">Matching Orders</div>
+      <div class="kpi-value">{{ report.summary.matching_orders }}</div>
+      <div class="kpi-sub">
+        {{ report.summary.status_counts.fulfilled }} fulfilled ·
+        {{ report.summary.status_counts.pending_payment }} pending ·
+        {{ report.summary.status_counts.cancelled|add:report.summary.status_counts.refunded }} cancelled/refunded
+      </div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">Paid/Fulfilled Revenue</div>
+      <div class="kpi-value">${{ report.summary.gross_revenue|floatformat:2 }}</div>
+      <div class="kpi-sub">Net: ${{ report.summary.net_revenue|floatformat:2 }}</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">Total Units Ordered</div>
+      <div class="kpi-value">{{ report.summary.total_units }}</div>
+      <div class="kpi-sub">Avg Paid Order: ${{ report.summary.avg_order_value|floatformat:2 }}</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">Last Synced From Storefront</div>
+      <div class="kpi-value" style="font-size:0.95rem; margin-top:0.6rem;">
+        {% if report.last_pulled_at %}{{ report.last_pulled_at|slice:":19"|cut:"T" }}{% else %}Not synced yet{% endif %}
+      </div>
+      <div class="kpi-sub">Persisted in Django Reporting DB</div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Pulled Orders ({{ report.items|length }} of {{ report.total_count }})</h2>
+    {% if report.items %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Order #</th>
+            <th>Customer</th>
+            <th>Status</th>
+            <th>Payment</th>
+            <th>Promo</th>
+            <th class="text-right">Units</th>
+            <th class="text-right">Total</th>
+            <th>Placed</th>
+            <th>Details</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for o in report.items %}
+          <tr>
+            <td class="mono"><strong>{{ o.order_number }}</strong></td>
+            <td>
+              <div>{{ o.customer_name|default:"—" }}</div>
+              <div style="font-size:0.74rem; color:var(--muted);">{{ o.customer_email }}</div>
+            </td>
+            <td>
+              <span class="badge {% if o.status == 'fulfilled' or o.status == 'paid' %}badge-ok{% elif o.status == 'pending_payment' %}badge-warn{% else %}badge-danger{% endif %}">
+                {{ o.status }}
+              </span>
+            </td>
+            <td style="font-size:0.78rem;">
+              {% if o.payment_method %}
+                <span style="text-transform:uppercase;">{{ o.payment_method }}</span> •••• {{ o.payment_last4 }}
+                <div class="mono" style="font-size:0.7rem; color:var(--muted);">{{ o.payment_ref }}</div>
+              {% else %}
+                <span style="color:var(--muted);">Unpaid</span>
+              {% endif %}
+            </td>
+            <td class="mono" style="font-size:0.78rem;">{{ o.promo_code|default:"—" }}</td>
+            <td class="text-right tabular">{{ o.units_count }}</td>
+            <td class="text-right tabular"><strong>${{ o.total_amount|floatformat:2 }}</strong></td>
+            <td style="font-size:0.78rem; color:var(--muted); white-space:nowrap;">{{ o.created_at|slice:":19" }}</td>
+            <td>
+              <details class="order-expand">
+                <summary>Inspect ({{ o.item_count }})</summary>
+                <div class="order-subpanel">
+                  <div style="font-size:0.78rem; margin-bottom:0.5rem;">
+                    <strong>Totals:</strong> Subtotal ${{ o.subtotal|floatformat:2 }} · Discount -${{ o.discount_amount|floatformat:2 }} · Tax ${{ o.tax_amount|floatformat:2 }} · Ship ${{ o.shipping_amount|floatformat:2 }}
+                  </div>
+                  {% if o.shipping_address.line1 %}
+                  <div style="font-size:0.78rem; margin-bottom:0.5rem; color:var(--muted);">
+                    <strong>Ship To:</strong> {{ o.shipping_address.recipient_name }}, {{ o.shipping_address.line1 }}, {{ o.shipping_address.city }} {{ o.shipping_address.state }} {{ o.shipping_address.postal_code }}
+                  </div>
+                  {% endif %}
+                  {% if o.items %}
+                  <table style="font-size:0.78rem;">
+                    <thead><tr><th>SKU</th><th>Product</th><th class="text-right">Qty</th><th class="text-right">Unit</th><th class="text-right">Line</th></tr></thead>
+                    <tbody>
+                      {% for it in o.items %}
+                      <tr>
+                        <td class="mono">{{ it.sku }}</td>
+                        <td>{{ it.title }}</td>
+                        <td class="text-right tabular">{{ it.quantity }}</td>
+                        <td class="text-right tabular">${{ it.unit_price|floatformat:2 }}</td>
+                        <td class="text-right tabular"><strong>${{ it.line_total|floatformat:2 }}</strong></td>
+                      </tr>
+                      {% endfor %}
+                    </tbody>
+                  </table>
+                  {% endif %}
+                </div>
+              </details>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <p style="font-size:0.86rem; color:var(--muted);">No orders match your filters. Try resetting filters or pulling fresh orders from the Storefront API.</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

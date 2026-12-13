@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -49,13 +51,31 @@ func (h *CatalogHandler) ListListings(w http.ResponseWriter, r *http.Request) {
 	category := strings.TrimSpace(q.Get("category"))
 	search := strings.TrimSpace(q.Get("q"))
 	inStockOnly := strings.EqualFold(q.Get("in_stock"), "true")
+	includeUnpublished := strings.EqualFold(q.Get("include_unpublished"), "true")
+	sortParam := strings.ToLower(strings.TrimSpace(q.Get("sort")))
 
 	// Public storefront browsing defaults to first store if unauthenticated
 	var storeID uuid.UUID
+	allowDrafts := false
 	if id, ok := auth.FromContext(r.Context()); ok {
 		storeID = id.StoreID
+		if includeUnpublished && id.HasScope("catalog:write") {
+			allowDrafts = true
+		}
 	} else {
 		_ = h.Pool.QueryRow(r.Context(), `SELECT id FROM stores ORDER BY created_at ASC LIMIT 1`).Scan(&storeID)
+	}
+
+	orderClause := "created_at DESC"
+	switch sortParam {
+	case "price_asc":
+		orderClause = "price ASC, title ASC"
+	case "price_desc":
+		orderClause = "price DESC, title ASC"
+	case "title_asc":
+		orderClause = "title ASC"
+	case "stock_desc":
+		orderClause = "cached_available DESC, title ASC"
 	}
 
 	rows, err := h.Pool.Query(r.Context(), `
@@ -63,13 +83,14 @@ func (h *CatalogHandler) ListListings(w http.ResponseWriter, r *http.Request) {
 		       price::float8, compare_at_price::float8, currency, image_url, cached_available,
 		       (cached_available > 0) AS in_stock, low_stock_alert, is_published, version, last_synced_at, created_at, updated_at
 		FROM storefront_listings
-		WHERE store_id = $1 AND deleted_at IS NULL AND is_published = TRUE
-		  AND ($2 = '' OR category = $2)
-		  AND ($3 = '' OR title ILIKE '%' || $3 || '%' OR sku ILIKE '%' || $3 || '%')
-		  AND ($4 = FALSE OR cached_available > 0)
-		ORDER BY created_at DESC
-		LIMIT $5
-	`, storeID, category, search, inStockOnly, limit)
+		WHERE store_id = $1 AND deleted_at IS NULL
+		  AND ($2 = TRUE OR is_published = TRUE)
+		  AND ($3 = '' OR category = $3)
+		  AND ($4 = '' OR title ILIKE '%' || $4 || '%' OR sku ILIKE '%' || $4 || '%' OR description ILIKE '%' || $4 || '%')
+		  AND ($5 = FALSE OR cached_available > 0)
+		ORDER BY `+orderClause+`
+		LIMIT $6
+	`, storeID, allowDrafts, category, search, inStockOnly, limit)
 	if err != nil {
 		apperror.WriteProblem(w, r, err, reqID)
 		return
@@ -239,11 +260,14 @@ func (h *CatalogHandler) UpdateListing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Title       string   `json:"title"`
-		Description string   `json:"description"`
-		Price       *float64 `json:"price"`
-		IsPublished *bool    `json:"is_published"`
-		Version     int      `json:"version"`
+		Title          string   `json:"title"`
+		Description    string   `json:"description"`
+		Category       string   `json:"category"`
+		Price          *float64 `json:"price"`
+		CompareAtPrice *float64 `json:"compare_at_price"`
+		ImageURL       string   `json:"image_url"`
+		IsPublished    *bool    `json:"is_published"`
+		Version        int      `json:"version"`
 	}
 	if err := middleware.DecodeJSON(r, &req); err != nil {
 		apperror.WriteProblem(w, r, err, reqID)
@@ -251,6 +275,10 @@ func (h *CatalogHandler) UpdateListing(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Price != nil && *req.Price < 0 {
 		apperror.WriteProblem(w, r, apperror.Validation("price must be non-negative", nil), reqID)
+		return
+	}
+	if req.CompareAtPrice != nil && *req.CompareAtPrice < 0 {
+		apperror.WriteProblem(w, r, apperror.Validation("compare_at_price must be non-negative", nil), reqID)
 		return
 	}
 
@@ -262,14 +290,17 @@ func (h *CatalogHandler) UpdateListing(w http.ResponseWriter, r *http.Request) {
 		UPDATE storefront_listings
 		SET title = COALESCE(NULLIF($3, ''), title),
 		    description = COALESCE(NULLIF($4, ''), description),
-		    price = COALESCE($5, price),
-		    is_published = COALESCE($6, is_published),
+		    category = COALESCE(NULLIF($5, ''), category),
+		    price = COALESCE($6, price),
+		    compare_at_price = COALESCE($7, compare_at_price),
+		    image_url = COALESCE(NULLIF($8, ''), image_url),
+		    is_published = COALESCE($9, is_published),
 		    version = version + 1,
 		    updated_at = NOW()
 		WHERE id = $1 AND store_id = $2 AND deleted_at IS NULL
-		  AND ($7 = 0 OR version = $7)
+		  AND ($10 = 0 OR version = $10)
 		RETURNING id, inventory_product_id, default_location_id, sku, slug, title, description, category, price::float8, compare_at_price::float8, currency, image_url, cached_available, (cached_available > 0), low_stock_alert, is_published, version, last_synced_at, created_at, updated_at
-	`, listingID, id.StoreID, req.Title, req.Description, req.Price, req.IsPublished, req.Version).
+	`, listingID, id.StoreID, req.Title, req.Description, req.Category, req.Price, req.CompareAtPrice, req.ImageURL, req.IsPublished, req.Version).
 		Scan(&l.ID, &l.InventoryProductID, &l.DefaultLocationID, &l.SKU, &l.Slug, &l.Title, &l.Description, &l.Category, &l.Price, &l.CompareAtPrice, &l.Currency, &l.ImageURL, &l.CachedAvailable, &l.InStock, &l.LowStockAlert, &l.IsPublished, &l.Version, &l.LastSyncedAt, &l.CreatedAt, &l.UpdatedAt)
 	if err != nil {
 		if req.Version > 0 {
@@ -440,4 +471,118 @@ func (h *CatalogHandler) ListPromotions(w http.ResponseWriter, r *http.Request) 
 		out = append(out, p)
 	}
 	middleware.WriteJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+func (h *CatalogHandler) UpdatePromotion(w http.ResponseWriter, r *http.Request) {
+	reqID := middleware.RequestIDFromContext(r.Context())
+	id, _ := auth.FromContext(r.Context())
+	promoID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		apperror.WriteProblem(w, r, apperror.Validation("Invalid promotion UUID", nil), reqID)
+		return
+	}
+	var req struct {
+		IsActive    *bool    `json:"is_active"`
+		MinSubtotal *float64 `json:"min_subtotal"`
+		MaxUses     *int     `json:"max_uses"`
+	}
+	if err := middleware.DecodeJSON(r, &req); err != nil {
+		apperror.WriteProblem(w, r, err, reqID)
+		return
+	}
+	var code string
+	var isActive bool
+	var minSub float64
+	var maxUses, usedCount int
+	err = h.Pool.QueryRow(r.Context(), `
+		UPDATE promotions
+		SET is_active = COALESCE($3, is_active),
+		    min_subtotal = COALESCE($4, min_subtotal),
+		    max_uses = COALESCE($5, max_uses)
+		WHERE id = $1 AND store_id = $2
+		RETURNING code, is_active, min_subtotal::float8, max_uses, used_count
+	`, promoID, id.StoreID, req.IsActive, req.MinSubtotal, req.MaxUses).Scan(&code, &isActive, &minSub, &maxUses, &usedCount)
+	if err != nil {
+		apperror.WriteProblem(w, r, apperror.NotFound("Promotion not found"), reqID)
+		return
+	}
+	auth.RecordAudit(r.Context(), h.Pool, id.StoreID, id.ActorType, id.ActorID, middleware.ClientIP(r),
+		"promotion.updated", "promotion", promoID.String(), nil, map[string]any{"code": code, "is_active": isActive}, reqID)
+	middleware.WriteJSON(w, http.StatusOK, map[string]any{
+		"id": promoID, "code": code, "is_active": isActive, "min_subtotal": minSub, "max_uses": maxUses, "used_count": usedCount,
+	})
+}
+
+// ValidatePromotion previews promo discount, estimated tax, shipping, and total for the cart before checkout.
+func (h *CatalogHandler) ValidatePromotion(w http.ResponseWriter, r *http.Request) {
+	reqID := middleware.RequestIDFromContext(r.Context())
+	id, _ := auth.FromContext(r.Context())
+	var req struct {
+		Code     string  `json:"code"`
+		Subtotal float64 `json:"subtotal"`
+	}
+	if err := middleware.DecodeJSON(r, &req); err != nil {
+		apperror.WriteProblem(w, r, err, reqID)
+		return
+	}
+	if req.Subtotal < 0 {
+		apperror.WriteProblem(w, r, apperror.Validation("subtotal must be non-negative", nil), reqID)
+		return
+	}
+
+	code := strings.ToUpper(strings.TrimSpace(req.Code))
+	if code == "" {
+		apperror.WriteProblem(w, r, apperror.Validation("Promo code is required", nil), reqID)
+		return
+	}
+
+	var dType string
+	var dVal, minSub float64
+	var maxUses, used int
+	var active bool
+	err := h.Pool.QueryRow(r.Context(), `
+		SELECT discount_type, discount_value::float8, min_subtotal::float8, max_uses, used_count, is_active
+		FROM promotions
+		WHERE store_id = $1 AND code = $2 AND (expires_at IS NULL OR expires_at > NOW())
+	`, id.StoreID, code).Scan(&dType, &dVal, &minSub, &maxUses, &used, &active)
+	if err != nil || !active || (maxUses > 0 && used >= maxUses) {
+		apperror.WriteProblem(w, r, apperror.Validation("Invalid or expired promo code", nil), reqID)
+		return
+	}
+	if req.Subtotal < minSub {
+		apperror.WriteProblem(w, r, apperror.Validation(fmt.Sprintf("Promo code %s requires a minimum subtotal of $%.2f", code, minSub), nil), reqID)
+		return
+	}
+
+	discount := 0.0
+	if dType == "percent" {
+		discount = roundMoney(req.Subtotal * (dVal / 100.0))
+	} else {
+		discount = roundMoney(math.Min(req.Subtotal, dVal))
+	}
+
+	var taxRate float64
+	_ = h.Pool.QueryRow(r.Context(), `SELECT tax_rate::float8 FROM stores WHERE id = $1`, id.StoreID).Scan(&taxRate)
+	taxable := math.Max(0, req.Subtotal-discount)
+	tax := roundMoney(taxable * taxRate)
+	shipping := 0.0
+	if taxable < 100.0 {
+		shipping = 9.99
+	}
+	total := roundMoney(taxable + tax + shipping)
+
+	middleware.WriteJSON(w, http.StatusOK, map[string]any{
+		"valid":                   true,
+		"code":                    code,
+		"discount_type":           dType,
+		"discount_value":          dVal,
+		"min_subtotal":            minSub,
+		"subtotal":                roundMoney(req.Subtotal),
+		"discount_amount":         discount,
+		"tax_rate":                taxRate,
+		"tax_amount":              tax,
+		"shipping_amount":         shipping,
+		"free_shipping_threshold": 100.00,
+		"total_amount":            total,
+	})
 }

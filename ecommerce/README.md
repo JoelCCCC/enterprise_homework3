@@ -16,6 +16,7 @@ docker compose up --build -d
 ```
 Open:
 - **Next.js Storefront**: http://localhost:3001/
+- **Django Reporting Hub**: http://localhost:8000/ (Sales Report, Orders Pull, System Report)
 - **API Root**: http://localhost:8081/
 - **OpenAPI Docs**: http://localhost:8081/docs
 - **Health**: http://localhost:8081/health/ready
@@ -33,4 +34,4 @@ Then open http://localhost:3001/.
 - **Admin**: `admin@shop.local` / `Admin123!`
 - **Store Manager**: `manager@shop.local` / `Manager123!`
 - **Customer**: `customer@shop.local` / `Customer123!`
-- **Promo Code**: `WELCOME10` (10% off orders >= $25)
+- **Promo Codes**: `WELCOME10` (10% off orders >= $25), `SAVE20` ($20 off orders >= $150)

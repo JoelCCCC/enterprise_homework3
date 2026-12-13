@@ -1,0 +1,39 @@
+{% extends "reports/base.html" %}
+{% block title %}Sign In{% endblock %}
+
+{% block content %}
+<div style="max-width: 420px; margin: 3rem auto;">
+  <div class="card">
+    <div style="margin-bottom: 1.25rem;">
+      <h1 style="margin: 0; font-size: 1.35rem;">Sign in to Reporting Hub</h1>
+      <p style="margin: 0.35rem 0 0; font-size: 0.84rem; color: var(--muted);">
+        Access unified System Reports, Sales Analytics, and Live Order Pulls across Acme Store and Acme Inventory.
+      </p>
+    </div>
+
+    {% if error %}
+      <div class="alert-box alert-critical" role="alert">{{ error }}</div>
+    {% endif %}
+
+    <form method="post" action="{% url 'reports:login' %}" class="stack">
+      {% csrf_token %}
+      <input type="hidden" name="next" value="{{ next }}" />
+      <div class="field">
+        <label for="id_username">Username</label>
+        <input id="id_username" name="username" type="text" required autocomplete="username" placeholder="admin" autofocus />
+      </div>
+      <div class="field">
+        <label for="id_password">Password</label>
+        <input id="id_password" name="password" type="password" required autocomplete="current-password" placeholder="Enter your password" />
+      </div>
+      <button type="submit" class="btn btn-primary" style="justify-content: center; padding: 0.65rem;">
+        Sign In to Reporting Hub
+      </button>
+    </form>
+
+    <div style="margin-top: 1.15rem; padding-top: 0.85rem; border-top: 1px solid var(--border); font-size: 0.78rem; color: var(--muted);">
+      Seeded staff account: <code class="mono">admin</code> (password configured via environment).
+    </div>
+  </div>
+</div>
+{% endblock %}

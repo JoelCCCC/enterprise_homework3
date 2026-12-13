@@ -120,14 +120,24 @@ func Seed(ctx context.Context, pool *pgxpool.Pool) error {
 	prod1 := uuid.MustParse("44444444-4444-4444-4444-444444444401")
 	prod2 := uuid.MustParse("44444444-4444-4444-4444-444444444402")
 	prod3 := uuid.MustParse("44444444-4444-4444-4444-444444444403")
+	prod4 := uuid.MustParse("44444444-4444-4444-4444-444444444404")
+	prod5 := uuid.MustParse("44444444-4444-4444-4444-444444444405")
+	prod6 := uuid.MustParse("44444444-4444-4444-4444-444444444406")
+	prod7 := uuid.MustParse("44444444-4444-4444-4444-444444444407")
+	prod8 := uuid.MustParse("44444444-4444-4444-4444-444444444408")
 
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO products (id, organization_id, sku, barcode, name, description, category, base_uom, uom_conversions, variants, unit_cost, reorder_point)
 		VALUES
-		($1, $4, 'SKU-KB-001', '890100100001', 'Mechanical Keyboard Pro', 'Hot-swappable 75% mechanical keyboard', 'electronics', 'each', '{"box": 10, "pallet": 200}'::jsonb, '[{"color":"black","switch":"tactile"}]'::jsonb, 65.00, 20),
-		($2, $4, 'SKU-MS-002', '890100100002', 'Ergonomic Wireless Mouse', 'USB-C rechargeable ergonomic mouse', 'electronics', 'each', '{"box": 20}'::jsonb, '[{"color":"graphite"}]'::jsonb, 28.50, 25),
-		($3, $4, 'SKU-CB-003', '890100100003', 'Braided USB-C Cable 2m', '100W PD braided USB-C cable', 'accessories', 'each', '{"pack": 5, "carton": 50}'::jsonb, '[{"length":"2m"}]'::jsonb, 6.25, 50)
-	`, prod1, prod2, prod3, orgID); err != nil {
+		($1, $9, 'SKU-KB-001', '890100100001', 'Mechanical Keyboard Pro', 'Hot-swappable 75% mechanical keyboard with tactile switches and aluminum frame', 'electronics', 'each', '{"box": 10, "pallet": 200}'::jsonb, '[{"color":"black","switch":"tactile"}]'::jsonb, 65.00, 20),
+		($2, $9, 'SKU-MS-002', '890100100002', 'Ergonomic Wireless Mouse', 'USB-C rechargeable ergonomic mouse in graphite with dual-mode Bluetooth', 'electronics', 'each', '{"box": 20}'::jsonb, '[{"color":"graphite"}]'::jsonb, 28.50, 25),
+		($3, $9, 'SKU-CB-003', '890100100003', 'Braided USB-C Cable 2m', '100W PD braided USB-C cable (2 meter) with reinforced aluminum connectors', 'accessories', 'each', '{"pack": 5, "carton": 50}'::jsonb, '[{"length":"2m"}]'::jsonb, 6.25, 50),
+		($4, $9, 'SKU-DK-004', '890100100004', 'Thunderbolt 4 Pro Dock', '12-in-1 dual 4K display docking station with 96W host charging and 2.5GbE', 'electronics', 'each', '{"box": 8}'::jsonb, '[{"color":"space-gray"}]'::jsonb, 145.00, 12),
+		($5, $9, 'SKU-MN-005', '890100100005', '27" 4K IPS Studio Monitor', 'Factory-calibrated UHD IPS monitor with 99% sRGB and USB-C single-cable power', 'displays', 'each', '{"pallet": 24}'::jsonb, '[{"size":"27in","panel":"IPS"}]'::jsonb, 260.00, 10),
+		($6, $9, 'SKU-HD-006', '890100100006', 'Studio ANC Wireless Headset', 'Active noise-cancelling headset with multipoint Bluetooth and 40-hour battery', 'audio', 'each', '{"box": 12}'::jsonb, '[{"color":"matte-black"}]'::jsonb, 110.00, 15),
+		($7, $9, 'SKU-ST-007', '890100100007', 'CNC Aluminum Laptop Stand', 'Precision-machined adjustable laptop riser with open airflow channel', 'workspace', 'each', '{"box": 15}'::jsonb, '[{"finish":"silver"}]'::jsonb, 32.00, 20),
+		($8, $9, 'SKU-DM-008', '890100100008', 'Merino Wool Desk Mat XL', '900x400mm acoustic wool felt desk mat with anti-slip natural cork base', 'workspace', 'each', '{"box": 25}'::jsonb, '[{"color":"charcoal"}]'::jsonb, 19.50, 30)
+	`, prod1, prod2, prod3, prod4, prod5, prod6, prod7, prod8, orgID); err != nil {
 		return err
 	}
 
@@ -143,8 +153,9 @@ func Seed(ctx context.Context, pool *pgxpool.Pool) error {
 		INSERT INTO supplier_products (organization_id, supplier_id, product_id, supplier_sku, unit_cost, moq, lead_time_days)
 		VALUES
 		($1, $2, $3, 'APEX-KB-75', 62.00, 10, 5),
-		($1, $2, $4, 'APEX-MS-ERG', 27.00, 20, 4)
-	`, orgID, sup1, prod1, prod2); err != nil {
+		($1, $2, $4, 'APEX-MS-ERG', 27.00, 20, 4),
+		($1, $2, $5, 'APEX-TB4-12', 140.00, 5, 7)
+	`, orgID, sup1, prod1, prod2, prod4); err != nil {
 		return err
 	}
 
@@ -159,6 +170,11 @@ func Seed(ctx context.Context, pool *pgxpool.Pool) error {
 		{prod1, binA1, 45, 5, 65.00},
 		{prod2, binA2, 18, 2, 28.50}, // low stock (available=16 < reorder_point=25)
 		{prod3, whEast, 120, 0, 6.25},
+		{prod4, binA1, 24, 0, 145.00},
+		{prod5, whMain, 9, 1, 260.00}, // low stock (available=8 <= reorder_point=10)
+		{prod6, binA2, 32, 0, 110.00},
+		{prod7, whEast, 54, 0, 32.00},
+		{prod8, whEast, 75, 0, 19.50},
 	}
 	for _, s := range stocks {
 		if _, err := tx.Exec(ctx, `

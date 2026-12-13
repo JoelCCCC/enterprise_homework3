@@ -65,6 +65,32 @@ func (f *fakeInventoryClient) RegisterWebhook(ctx context.Context, callbackURL s
 	return "whsec_test", nil
 }
 
+func (f *fakeInventoryClient) GetValuationReport(ctx context.Context) (inventory.ValuationReportDTO, error) {
+	return inventory.ValuationReportDTO{
+		TotalValuation: 2600.00,
+		ByLocation: []inventory.ValuationLocationDTO{
+			{LocationCode: "BIN-A1-01", LocationName: "Bin A1-01", TotalUnits: f.available, TotalValue: 2600.00},
+		},
+	}, nil
+}
+
+func (f *fakeInventoryClient) GetLowStockReport(ctx context.Context) ([]inventory.LowStockItemDTO, error) {
+	return []inventory.LowStockItemDTO{}, nil
+}
+
+func (f *fakeInventoryClient) GetSystemReport(ctx context.Context) (inventory.InventorySystemReportDTO, error) {
+	var dto inventory.InventorySystemReportDTO
+	dto.Inventory.TotalProducts = 3
+	dto.Inventory.TotalOnHand = f.available
+	dto.Inventory.TotalAvailable = f.available
+	dto.Inventory.TotalValuation = 2600.00
+	return dto, nil
+}
+
+func (f *fakeInventoryClient) ListReservations(ctx context.Context, status string, limit int) ([]inventory.ReservationDTO, error) {
+	return []inventory.ReservationDTO{}, nil
+}
+
 func TestEcommerceEndToEnd(t *testing.T) {
 	dbURL := os.Getenv("TEST_DATABASE_URL")
 	if dbURL == "" {

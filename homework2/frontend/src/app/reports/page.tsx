@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { Download, ExternalLink, RefreshCw } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { useAuth } from "@/components/AuthContext";
 import { EmptyState, ErrorState, SkeletonCards, SkeletonTable } from "@/components/StateViews";
@@ -57,6 +57,27 @@ export default function ReportsPage() {
     }
   }, [user]);
 
+  const downloadCsv = async (endpoint: string, filename: string) => {
+    try {
+      const csvText = await apiFetch<string>(`${endpoint}?format=csv`);
+      const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? { message: err.detail, requestId: err.requestId }
+          : { message: "Failed to download CSV report." },
+      );
+    }
+  };
+
   useEffect(() => {
     const timer = setTimeout(() => {
       void loadReports();
@@ -70,7 +91,43 @@ export default function ReportsPage() {
       subtitle="Location valuation, low-stock reorder alerts, 90-day dead stock, and 30-day turnover ratios."
     >
       <div className="space-y-6">
-        <div className="flex justify-end">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-2">
+            <a
+              href="/api/reporting/system"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="touch-target inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold"
+              style={{ backgroundColor: "var(--accent-bg)", color: "var(--accent-fg)" }}
+            >
+              Open Django Reporting Hub
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            </a>
+            <button
+              type="button"
+              onClick={() => void downloadCsv("/reports/valuation", "valuation-report.csv")}
+              className="touch-target inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs font-semibold"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              Valuation CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => void downloadCsv("/reports/low-stock", "low-stock-report.csv")}
+              className="touch-target inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs font-semibold"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              Low Stock CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => void downloadCsv("/reports/orders", "inventory-orders-report.csv")}
+              className="touch-target inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs font-semibold"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              Orders CSV
+            </button>
+          </div>
           <button
             type="button"
             onClick={() => void loadReports()}

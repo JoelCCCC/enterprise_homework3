@@ -47,11 +47,13 @@ func main() {
 
 	apiMux := http.NewServeMux()
 	authMW := middleware.Authenticate(pool, cfg.JWTSecret)
+	optAuthMW := middleware.OptionalAuthenticate(pool, cfg.JWTSecret)
 	protect := func(scope string, h http.HandlerFunc) http.Handler {
 		return authMW(middleware.RequireScope(scope, h))
 	}
 
 	// Auth & Identity
+	apiMux.HandleFunc("GET /api/v1/store", authH.GetStoreInfo)
 	apiMux.HandleFunc("POST /api/v1/auth/register", authH.Register)
 	apiMux.HandleFunc("POST /api/v1/auth/login", authH.Login)
 	apiMux.HandleFunc("POST /api/v1/auth/refresh", authH.Refresh)
@@ -65,7 +67,7 @@ func main() {
 	apiMux.Handle("DELETE /api/v1/customers/addresses/{id}", authMW(http.HandlerFunc(authH.DeleteAddress)))
 
 	// Storefront Catalog & Inventory Sync
-	apiMux.HandleFunc("GET /api/v1/catalog", catH.ListListings)
+	apiMux.Handle("GET /api/v1/catalog", optAuthMW(http.HandlerFunc(catH.ListListings)))
 	apiMux.HandleFunc("GET /api/v1/catalog/{id}", catH.GetListing)
 	apiMux.HandleFunc("GET /api/v1/catalog/{id}/availability", catH.CheckAvailability)
 	apiMux.Handle("POST /api/v1/catalog", protect("catalog:write", catH.CreateListing))
@@ -76,6 +78,8 @@ func main() {
 	// Promotions
 	apiMux.Handle("GET /api/v1/promotions", protect("promotions:read", catH.ListPromotions))
 	apiMux.Handle("POST /api/v1/promotions", protect("promotions:write", catH.CreatePromotion))
+	apiMux.Handle("PATCH /api/v1/promotions/{id}", protect("promotions:write", catH.UpdatePromotion))
+	apiMux.Handle("POST /api/v1/promotions/validate", protect("promotions:read", catH.ValidatePromotion))
 
 	// Cart
 	apiMux.Handle("GET /api/v1/cart", protect("cart:write", ordH.GetCart))
@@ -90,10 +94,11 @@ func main() {
 	apiMux.Handle("POST /api/v1/orders/{id}/pay", protect("orders:write", ordH.PayOrder))
 	apiMux.Handle("POST /api/v1/orders/{id}/cancel", protect("orders:write", ordH.CancelOrder))
 
-	// Inbound Inventory Webhooks & Sales Reports
+	// Inbound Inventory Webhooks, System Metrics & Sales Reports
 	apiMux.HandleFunc("POST /api/v1/webhooks/inventory", whRepH.ReceiveInventoryWebhook)
 	apiMux.Handle("GET /api/v1/webhooks/inventory/events", protect("reports:read", whRepH.ListWebhookEvents))
 	apiMux.Handle("GET /api/v1/reports/sales", protect("reports:read", whRepH.SalesReport))
+	apiMux.Handle("GET /api/v1/system/metrics", protect("reports:read", whRepH.SystemMetrics))
 
 	// OpenAPI & Health
 	apiMux.HandleFunc("GET /api/v1/openapi.json", handlers.ServeOpenAPI)

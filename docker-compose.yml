@@ -45,6 +45,7 @@ services:
       COOKIE_SECURE: "false"
       ENFORCE_HTTPS: "false"
       APP_ORIGINS: "http://localhost:3000,http://127.0.0.1:3000"
+      REPORTING_PUBLIC_URL: "http://localhost:8000"
     depends_on:
       inventory-api:
         condition: service_healthy
@@ -102,8 +103,61 @@ services:
       COOKIE_SECURE: "false"
       ENFORCE_HTTPS: "false"
       APP_ORIGINS: "http://localhost:3001,http://127.0.0.1:3001"
+      REPORTING_PUBLIC_URL: "http://localhost:8000"
     depends_on:
       ecommerce-api:
+        condition: service_healthy
+    networks:
+      - enterprise-net
+
+  reporting-postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: reporting
+    ports:
+      - "5435:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d reporting"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - enterprise-net
+
+  reporting-service:
+    build: ./reporting
+    ports:
+      - "8000:8000"
+    environment:
+      DJANGO_SECRET_KEY: "reporting-change-me-in-production-64-bytes-minimum"
+      DJANGO_DEBUG: "false"
+      DJANGO_ALLOWED_HOSTS: "localhost,127.0.0.1,reporting-service,0.0.0.0"
+      DJANGO_CSRF_TRUSTED_ORIGINS: "http://localhost:8000,http://127.0.0.1:8000,http://localhost:3001,http://localhost:3000"
+      DATABASE_URL: "postgres://postgres:postgres@reporting-postgres:5432/reporting"
+      ECOMMERCE_API_URL: "http://ecommerce-api:8081"
+      ECOMMERCE_EMAIL: "admin@shop.local"
+      ECOMMERCE_PASSWORD: "Admin123!"
+      INVENTORY_API_URL: "http://inventory-api:8080"
+      INVENTORY_EMAIL: "admin@acme.local"
+      INVENTORY_PASSWORD: "Admin123!"
+      STOREFRONT_PUBLIC_URL: "http://localhost:3001"
+      INVENTORY_PUBLIC_URL: "http://localhost:3000"
+      REPORTING_ADMIN_USERNAME: "admin"
+      REPORTING_ADMIN_EMAIL: "admin@shop.local"
+      REPORTING_ADMIN_PASSWORD: "Admin123!"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/health/ready || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    depends_on:
+      reporting-postgres:
+        condition: service_healthy
+      ecommerce-api:
+        condition: service_healthy
+      inventory-api:
         condition: service_healthy
     networks:
       - enterprise-net

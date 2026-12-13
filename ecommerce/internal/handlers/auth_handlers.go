@@ -229,7 +229,66 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 
 func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
-	middleware.WriteJSON(w, http.StatusOK, id)
+	resp := map[string]any{
+		"actor_type": id.ActorType,
+		"actor_id":   id.ActorID,
+		"store_id":   id.StoreID,
+		"role":       id.Role,
+		"scopes":     id.Scopes,
+	}
+	if id.ActorType == "user" {
+		if userID, err := uuid.Parse(id.ActorID); err == nil {
+			var email, fullName string
+			if err := h.Pool.QueryRow(r.Context(), `SELECT email, full_name FROM users WHERE id = $1`, userID).Scan(&email, &fullName); err == nil {
+				resp["id"] = userID
+				resp["email"] = email
+				resp["full_name"] = fullName
+			}
+		}
+	}
+	middleware.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (h *AuthHandler) GetStoreInfo(w http.ResponseWriter, r *http.Request) {
+	reqID := middleware.RequestIDFromContext(r.Context())
+	var storeID uuid.UUID
+	var name, slug, currency string
+	var taxRate float64
+	err := h.Pool.QueryRow(r.Context(), `
+		SELECT id, name, slug, currency, tax_rate::float8
+		FROM stores ORDER BY created_at ASC LIMIT 1
+	`).Scan(&storeID, &name, &slug, &currency, &taxRate)
+	if err != nil {
+		apperror.WriteProblem(w, r, apperror.NotFound("Store not configured"), reqID)
+		return
+	}
+
+	rows, _ := h.Pool.Query(r.Context(), `
+		SELECT DISTINCT category FROM storefront_listings
+		WHERE store_id = $1 AND deleted_at IS NULL AND is_published = TRUE
+		ORDER BY category ASC
+	`, storeID)
+	categories := make([]string, 0)
+	if rows != nil {
+		for rows.Next() {
+			var c string
+			if rows.Scan(&c) == nil && c != "" {
+				categories = append(categories, c)
+			}
+		}
+		rows.Close()
+	}
+
+	middleware.WriteJSON(w, http.StatusOK, map[string]any{
+		"id":                      storeID,
+		"name":                    name,
+		"slug":                    slug,
+		"currency":                currency,
+		"tax_rate":                taxRate,
+		"free_shipping_threshold": 100.00,
+		"flat_shipping_rate":      9.99,
+		"categories":              categories,
+	})
 }
 
 func (h *AuthHandler) CreateAPIKey(w http.ResponseWriter, r *http.Request) {
@@ -428,6 +487,9 @@ func (h *AuthHandler) CreateAddress(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Country == "" {
 		req.Country = "US"
+	}
+	if req.IsDefault {
+		_, _ = h.Pool.Exec(r.Context(), `UPDATE customer_addresses SET is_default = FALSE WHERE store_id = $1 AND user_id = $2`, id.StoreID, userID)
 	}
 	var addrID uuid.UUID
 	err = h.Pool.QueryRow(r.Context(), `

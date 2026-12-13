@@ -108,6 +108,8 @@ func main() {
 	apiMux.Handle("GET /api/v1/reports/valuation", protect("reports:read", repH.ValuationReport))
 	apiMux.Handle("GET /api/v1/reports/dead-stock", protect("reports:read", repH.DeadStockReport))
 	apiMux.Handle("GET /api/v1/reports/turnover", protect("reports:read", repH.TurnoverReport))
+	apiMux.Handle("GET /api/v1/reports/system", protect("reports:read", repH.SystemReport))
+	apiMux.Handle("GET /api/v1/reports/orders", protect("reports:read", repH.OrdersReport))
 
 	// OpenAPI & Health
 	apiMux.HandleFunc("GET /api/v1/openapi.json", handlers.ServeOpenAPI)

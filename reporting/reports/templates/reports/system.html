@@ -1,0 +1,219 @@
+{% extends "reports/base.html" %}
+{% block title %}System Report{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>System Health &amp; Operations Report</h1>
+    <p>Live service diagnostics, database pools, catalog sync health, warehouse valuation, low-stock alerts, and audit telemetry.</p>
+  </div>
+  <div class="header-actions no-print">
+    <form method="post" action="{% url 'reports:system' %}" style="margin:0;">
+      {% csrf_token %}
+      <button type="submit" class="btn btn-primary">📸 Capture Live Snapshot</button>
+    </form>
+    <a class="btn" href="{% url 'reports:system' %}?format=csv">⬇ Export CSV</a>
+    <a class="btn" href="{% url 'reports:system' %}?format=json" target="_blank">JSON</a>
+    <button type="button" class="btn" onclick="window.print()">Print</button>
+  </div>
+</div>
+
+<div class="stack">
+  <section class="grid grid-3" aria-label="Service Health Cards">
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h3>Storefront API (Go)</h3>
+        <span class="badge {% if report.ecommerce.status == 'up' %}badge-ok{% else %}badge-danger{% endif %}">{{ report.ecommerce.status }}</span>
+      </div>
+      <div class="kpi-value" style="font-size:1.35rem;">{{ report.ecommerce.latency_ms }} ms</div>
+      {% if report.ecommerce.metrics.service %}
+      <div class="kpi-sub">
+        Uptime {{ report.ecommerce.metrics.service.uptime_seconds }}s ·
+        DB Pool {{ report.ecommerce.metrics.database.acquired_conns }}/{{ report.ecommerce.metrics.database.max_conns }} ·
+        {{ report.ecommerce.metrics.service.goroutines }} goroutines ·
+        {{ report.ecommerce.metrics.service.mem_alloc_mb }} MB
+      </div>
+      {% else %}
+      <div class="kpi-sub" style="color:var(--danger-text);">{{ report.ecommerce.error|default:"Telemetry unavailable" }}</div>
+      {% endif %}
+    </div>
+
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h3>Inventory API (Go)</h3>
+        <span class="badge {% if report.inventory.status == 'up' %}badge-ok{% else %}badge-danger{% endif %}">{{ report.inventory.status }}</span>
+      </div>
+      <div class="kpi-value" style="font-size:1.35rem;">{{ report.inventory.latency_ms }} ms</div>
+      {% if report.inventory.system.service %}
+      <div class="kpi-sub">
+        Uptime {{ report.inventory.system.service.uptime_seconds }}s ·
+        DB Pool {{ report.inventory.system.database.acquired_conns }}/{{ report.inventory.system.database.max_conns }} ·
+        {{ report.inventory.system.service.goroutines }} goroutines ·
+        {{ report.inventory.system.service.mem_alloc_mb }} MB
+      </div>
+      {% else %}
+      <div class="kpi-sub" style="color:var(--danger-text);">{{ report.inventory.error|default:"Telemetry unavailable" }}</div>
+      {% endif %}
+    </div>
+
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h3>Reporting Service (Django)</h3>
+        <span class="badge {% if report.reporting_service.status == 'healthy' %}badge-ok{% else %}badge-danger{% endif %}">{{ report.reporting_service.status }}</span>
+      </div>
+      <div class="kpi-value" style="font-size:1.35rem;">DB {{ report.reporting_service.database_latency_ms }} ms</div>
+      <div class="kpi-sub">
+        Django {{ report.reporting_service.django_version }} · Python {{ report.reporting_service.python_version }} ·
+        Engine: {{ report.reporting_service.database_engine }} · {{ report.reporting_service.cached_orders_count }} cached orders
+      </div>
+    </div>
+  </section>
+
+  <section class="card" aria-label="Actionable Alerts">
+    <h2>System Alerts &amp; Diagnostics ({{ report.alerts_summary.total }})</h2>
+    {% if report.alerts %}
+      {% for alert in report.alerts %}
+        <div class="alert-box alert-{{ alert.severity }}">
+          <strong>[{{ alert.severity|upper }}] {{ alert.title }}</strong> <code class="mono">({{ alert.code }})</code>
+          <div style="margin-top:0.15rem;">{{ alert.detail }}</div>
+        </div>
+      {% endfor %}
+    {% else %}
+      <div class="alert-box alert-success">All services, inventory levels, webhooks, and order reservations are operating normally with zero active alerts.</div>
+    {% endif %}
+  </section>
+
+  {% if report.ecommerce.metrics %}
+  <div class="grid grid-3">
+    <section class="card">
+      <h2>Storefront Catalog Health</h2>
+      <div class="table-wrap">
+        <table>
+          <tbody>
+            <tr><td>Published Listings</td><td class="text-right tabular"><strong>{{ report.ecommerce.metrics.catalog.published_listings }}</strong></td></tr>
+            <tr><td>Draft / Unpublished</td><td class="text-right tabular">{{ report.ecommerce.metrics.catalog.draft_listings }}</td></tr>
+            <tr><td>In Stock</td><td class="text-right tabular">{{ report.ecommerce.metrics.catalog.in_stock_listings }}</td></tr>
+            <tr><td>Out of Stock</td><td class="text-right tabular">{{ report.ecommerce.metrics.catalog.out_of_stock_listings }}</td></tr>
+            <tr><td>Low Stock Alerts</td><td class="text-right tabular">{{ report.ecommerce.metrics.catalog.low_stock_listings }}</td></tr>
+            <tr><td>Total Cached Units</td><td class="text-right tabular"><strong>{{ report.ecommerce.metrics.catalog.total_cached_units }}</strong></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Order &amp; Payment Pipeline</h2>
+      <div class="table-wrap">
+        <table>
+          <tbody>
+            <tr><td>Total Storefront Orders</td><td class="text-right tabular"><strong>{{ report.ecommerce.metrics.orders_pipeline.total }}</strong></td></tr>
+            <tr><td>Fulfilled / Paid</td><td class="text-right tabular">{{ report.ecommerce.metrics.orders_pipeline.fulfilled|add:report.ecommerce.metrics.orders_pipeline.paid }}</td></tr>
+            <tr><td>Pending Payment</td><td class="text-right tabular">{{ report.ecommerce.metrics.orders_pipeline.pending_payment }}</td></tr>
+            <tr><td>Expired Pending Reservations</td><td class="text-right tabular">{{ report.ecommerce.metrics.orders_pipeline.pending_expired }}</td></tr>
+            <tr><td>Captured Payments</td><td class="text-right tabular">{{ report.ecommerce.metrics.orders_pipeline.payments_captured }}</td></tr>
+            <tr><td>Refunded Payments</td><td class="text-right tabular">{{ report.ecommerce.metrics.orders_pipeline.payments_refunded }}</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Users, Webhooks &amp; Audit</h2>
+      <div class="table-wrap">
+        <table>
+          <tbody>
+            <tr><td>Active Accounts</td><td class="text-right tabular"><strong>{{ report.ecommerce.metrics.store_operations.total_users }}</strong></td></tr>
+            <tr><td>Active Promotions</td><td class="text-right tabular">{{ report.ecommerce.metrics.store_operations.active_promotions }} ({{ report.ecommerce.metrics.store_operations.promo_redemptions }} uses)</td></tr>
+            <tr><td>Active Shopping Carts</td><td class="text-right tabular">{{ report.ecommerce.metrics.store_operations.active_carts }}</td></tr>
+            <tr><td>Inbound Webhooks (Valid / Invalid)</td><td class="text-right tabular">{{ report.ecommerce.metrics.webhooks_and_audit.valid_signature_webhooks }} / {{ report.ecommerce.metrics.webhooks_and_audit.invalid_signature_webhooks }}</td></tr>
+            <tr><td>Audit Events (24h / 7d)</td><td class="text-right tabular">{{ report.ecommerce.metrics.webhooks_and_audit.audit_events_24h }} / {{ report.ecommerce.metrics.webhooks_and_audit.audit_events_7d }}</td></tr>
+            <tr><td>Idempotency Keys Logged</td><td class="text-right tabular">{{ report.ecommerce.metrics.store_operations.idempotency_keys_count }}</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+  {% endif %}
+
+  <div class="grid grid-2">
+    <section class="card">
+      <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:0.75rem;">
+        <h2 style="margin:0;">Warehouse Valuation by Location</h2>
+        <span class="tabular" style="font-weight:750; color:var(--accent);">Total: ${{ report.inventory.valuation.total_valuation|default:0|floatformat:2 }}</span>
+      </div>
+      {% if report.inventory.valuation.by_location %}
+        <div class="stack" style="gap:0.65rem;">
+          {% for loc in report.inventory.valuation.by_location %}
+          <div>
+            <div style="display:flex; justify-content:space-between; font-size:0.8rem; margin-bottom:0.2rem;">
+              <span><code class="mono" style="color:var(--muted);">{{ loc.location_code }}</code> {{ loc.location_name }}</span>
+              <span class="tabular"><strong>${{ loc.total_value|floatformat:2 }}</strong> ({{ loc.total_units }} units)</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width: {{ loc.bar_pct }}%;"></div></div>
+          </div>
+          {% endfor %}
+        </div>
+      {% else %}
+        <p style="font-size:0.84rem; color:var(--muted);">No warehouse valuation data available.</p>
+      {% endif %}
+    </section>
+
+    <section class="card">
+      <h2>Low Stock Reorder Alerts ({{ report.inventory.low_stock|length }})</h2>
+      {% if report.inventory.low_stock %}
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>SKU</th><th>Product</th><th class="text-right">Avail</th><th class="text-right">Reorder Pt</th></tr></thead>
+          <tbody>
+            {% for it in report.inventory.low_stock %}
+            <tr>
+              <td class="mono">{{ it.sku }}</td>
+              <td>{{ it.name }}</td>
+              <td class="text-right tabular" style="color:var(--warn-text); font-weight:700;">{{ it.total_available }}</td>
+              <td class="text-right tabular">{{ it.reorder_point }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+        <p style="font-size:0.84rem; color:var(--muted);">All warehouse SKUs are above their reorder point.</p>
+      {% endif %}
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>System Snapshot History (Last 10)</h2>
+    {% if snapshots %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Captured (UTC)</th>
+            <th>Overall</th>
+            <th>Storefront API</th>
+            <th>Inventory API</th>
+            <th class="text-right">Alerts</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for s in snapshots %}
+          <tr>
+            <td style="font-size:0.8rem;">{{ s.captured_at|date:"Y-m-d H:i:s" }}</td>
+            <td>
+              <span class="badge {% if s.overall_status == 'healthy' %}badge-ok{% elif s.overall_status == 'attention' %}badge-warn{% else %}badge-danger{% endif %}">{{ s.overall_status }}</span>
+            </td>
+            <td style="font-size:0.8rem;">{{ s.ecommerce_status }} ({{ s.ecommerce_latency_ms }}ms)</td>
+            <td style="font-size:0.8rem;">{{ s.inventory_status }} ({{ s.inventory_latency_ms }}ms)</td>
+            <td class="text-right tabular">{{ s.alerts_count }} ({{ s.critical_alerts_count }} critical)</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <p style="font-size:0.84rem; color:var(--muted);">No historical snapshots recorded yet.</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

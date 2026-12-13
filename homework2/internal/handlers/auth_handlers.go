@@ -196,7 +196,25 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 
 func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
-	middleware.WriteJSON(w, http.StatusOK, id)
+	resp := map[string]any{
+		"actor_type":           id.ActorType,
+		"actor_id":             id.ActorID,
+		"organization_id":      id.OrgID,
+		"role":                 id.Role,
+		"scopes":               id.Scopes,
+		"allowed_location_ids": id.AllowedLocationIDs,
+	}
+	if id.ActorType == "user" {
+		if userID, err := uuid.Parse(id.ActorID); err == nil {
+			var email, fullName string
+			if err := h.Pool.QueryRow(r.Context(), `SELECT email, full_name FROM users WHERE id = $1`, userID).Scan(&email, &fullName); err == nil {
+				resp["id"] = userID
+				resp["email"] = email
+				resp["full_name"] = fullName
+			}
+		}
+	}
+	middleware.WriteJSON(w, http.StatusOK, resp)
 }
 
 type createAPIKeyReq struct {

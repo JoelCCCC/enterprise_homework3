@@ -38,6 +38,23 @@ func TestHTTPClientIntegrationContract(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": resID, "order_reference": "ORD-1", "status": "active", "quantity": 2})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/reservations/"+resID.String()+"/fulfill":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": resID, "status": "fulfilled"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/reports/valuation":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"total_valuation": 4125.50,
+				"by_location":     []ValuationLocationDTO{{LocationCode: "BIN-A1-01", LocationName: "Bin A1-01", TotalUnits: 45, TotalValue: 2925.00}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/reports/low-stock":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []LowStockItemDTO{{ProductID: prodID, SKU: "SKU-MS-002", Name: "Ergonomic Wireless Mouse", ReorderPoint: 25, TotalAvailable: 16}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/reports/system":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"inventory": map[string]any{"total_products": 8, "total_valuation": 4125.50, "low_stock_count": 2},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/reservations":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []ReservationDTO{{ID: resID, OrderReference: "ORD-1", SKU: "SKU-KB-001", Status: "active", Quantity: 2}},
+			})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -64,5 +81,21 @@ func TestHTTPClientIntegrationContract(t *testing.T) {
 	}
 	if err := client.FulfillReservation(ctx, "idem-2", res.ID); err != nil {
 		t.Fatalf("FulfillReservation failed: %v", err)
+	}
+	val, err := client.GetValuationReport(ctx)
+	if err != nil || val.TotalValuation != 4125.50 || len(val.ByLocation) != 1 {
+		t.Fatalf("GetValuationReport failed: %+v err=%v", val, err)
+	}
+	low, err := client.GetLowStockReport(ctx)
+	if err != nil || len(low) != 1 || low[0].SKU != "SKU-MS-002" {
+		t.Fatalf("GetLowStockReport failed: %+v err=%v", low, err)
+	}
+	sysRep, err := client.GetSystemReport(ctx)
+	if err != nil || sysRep.Inventory.TotalProducts != 8 {
+		t.Fatalf("GetSystemReport failed: %+v err=%v", sysRep, err)
+	}
+	resList, err := client.ListReservations(ctx, "active", 10)
+	if err != nil || len(resList) != 1 || resList[0].OrderReference != "ORD-1" {
+		t.Fatalf("ListReservations failed: %+v err=%v", resList, err)
 	}
 }
