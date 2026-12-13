@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Inventory Control Plane</title>
+  <style>
+    :root { --bg: #0b1120; --card: #111827; --border: #1f2937; --text: #f3f4f6; --muted: #9ca3af; --accent: #38bdf8; --ok: #22c55e; --warn: #f59e0b; --err: #ef4444; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+    header { display: flex; justify-content: space-between; align-items: center; padding: 1rem 1.5rem; background: var(--card); border-bottom: 1px solid var(--border); }
+    header h1 { margin: 0; font-size: 1.15rem; color: var(--accent); }
+    .nav-links { display: flex; gap: 1rem; align-items: center; font-size: 0.9rem; }
+    .nav-links a { color: var(--muted); text-decoration: none; }
+    .nav-links a:hover { color: var(--text); }
+    main { max-width: 1200px; margin: 1.5rem auto; padding: 0 1rem; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 1.25rem; margin-bottom: 1.25rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; margin-bottom: 1.25rem; }
+    .stat { background: #0f172a; border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }
+    .stat .label { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; }
+    .stat .val { font-size: 1.6rem; font-weight: 700; margin-top: 0.25rem; }
+    .tabs { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 1rem; }
+    button { background: #1e293b; color: var(--text); border: 1px solid #334155; padding: 0.5rem 0.9rem; border-radius: 6px; cursor: pointer; font-weight: 600; }
+    button.primary { background: #0284c7; border-color: #0284c7; }
+    button.danger { background: #b91c1c; border-color: #b91c1c; }
+    button.active { background: var(--accent); color: #0b1120; border-color: var(--accent); }
+    input, select { background: #0f172a; color: var(--text); border: 1px solid #334155; padding: 0.5rem 0.7rem; border-radius: 6px; }
+    .row { display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center; margin-bottom: 0.85rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    th, td { text-align: left; padding: 0.65rem 0.5rem; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    .badge { padding: 0.2rem 0.5rem; border-radius: 999px; font-size: 0.75rem; font-weight: 700; }
+    .badge.ok { background: rgba(34,197,94,0.15); color: var(--ok); }
+    .badge.warn { background: rgba(245,158,11,0.15); color: var(--warn); }
+    .badge.err { background: rgba(239,68,68,0.15); color: var(--err); }
+    .hidden { display: none; }
+    #toast { position: fixed; bottom: 1rem; right: 1rem; background: #1e293b; border: 1px solid var(--accent); padding: 0.75rem 1rem; border-radius: 8px; display: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Inventory Management System</h1>
+    <div class="nav-links">
+      <a href="/docs" target="_blank">OpenAPI Docs</a>
+      <a href="/health/ready" target="_blank">Health</a>
+      <span id="userBadge" class="muted"></span>
+      <button id="logoutBtn" class="hidden" onclick="logout()">Logout</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="loginView" class="card" style="max-width:440px;margin:3rem auto;">
+      <h2>Sign In</h2>
+      <p style="color:var(--muted);font-size:0.88rem;">Demo Admin: <code>admin@acme.local</code> / <code>Admin123!</code></p>
+      <div class="row" style="flex-direction:column;align-items:stretch;">
+        <input id="email" type="email" placeholder="Email" value="admin@acme.local" />
+        <input id="password" type="password" placeholder="Password" value="Admin123!" />
+        <button class="primary" onclick="login()">Login</button>
+      </div>
+      <div id="loginErr" style="color:var(--err);font-size:0.85rem;"></div>
+    </section>
+
+    <section id="appView" class="hidden">
+      <div class="grid" id="summaryGrid"></div>
+
+      <div class="tabs">
+        <button class="active" onclick="showTab('stock', this)">Stock Levels</button>
+        <button onclick="showTab('reservations', this)">Reservations</button>
+        <button onclick="showTab('products', this)">Products</button>
+        <button onclick="showTab('locations', this)">Locations</button>
+        <button onclick="showTab('ledger', this)">Stock Ledger</button>
+        <button onclick="showTab('reports', this)">Reports &amp; Alerts</button>
+      </div>
+
+      <div id="tab-stock" class="card">
+        <div class="row">
+          <input id="stockSku" placeholder="Filter by SKU (e.g. SKU-KB-001)" />
+          <input id="stockBarcode" placeholder="Scan / Barcode" />
+          <label><input type="checkbox" id="stockLowOnly" /> Low Stock Only</label>
+          <button class="primary" onclick="loadStock()">Check Stock</button>
+        </div>
+        <div class="row" style="border-top:1px solid var(--border);padding-top:0.8rem;">
+          <strong>Quick Adjust:</strong>
+          <select id="adjProduct"></select>
+          <select id="adjLocation"></select>
+          <input id="adjDelta" type="number" placeholder="Delta (+/-)" style="width:120px;" value="5" />
+          <input id="adjReason" placeholder="Reason code" value="CYCLE_COUNT" />
+          <button class="primary" onclick="adjustStock()">Apply Adjustment</button>
+        </div>
+        <table>
+          <thead><tr><th>SKU</th><th>Product</th><th>Location</th><th>On-Hand</th><th>Reserved</th><th>Available</th><th>Status</th></tr></thead>
+          <tbody id="stockBody"></tbody>
+        </table>
+      </div>
+
+      <div id="tab-reservations" class="card hidden">
+        <div class="row">
+          <input id="resOrderRef" placeholder="Order Ref (e.g. ORD-1001)" value="ORD-1001" />
+          <select id="resProduct"></select>
+          <select id="resLocation"></select>
+          <input id="resQty" type="number" value="2" style="width:90px;" />
+          <select id="resStrat"><option value="FIFO">FIFO</option><option value="FEFO">FEFO</option><option value="LIFO">LIFO</option></select>
+          <button class="primary" onclick="createReservation()">Reserve Stock</button>
+        </div>
+        <table>
+          <thead><tr><th>Order Ref</th><th>SKU</th><th>Location</th><th>Qty</th><th>Status</th><th>Expires</th><th>Actions</th></tr></thead>
+          <tbody id="resBody"></tbody>
+        </table>
+      </div>
+
+      <div id="tab-products" class="card hidden">
+        <div class="row">
+          <input id="prodSku" placeholder="SKU (auto if blank)" />
+          <input id="prodName" placeholder="Product Name" />
+          <input id="prodBarcode" placeholder="Barcode" />
+          <input id="prodCost" type="number" step="0.01" placeholder="Unit Cost" value="19.99" style="width:110px;" />
+          <input id="prodReorder" type="number" placeholder="Reorder Pt" value="10" style="width:110px;" />
+          <button class="primary" onclick="createProduct()">Add Product</button>
+        </div>
+        <table>
+          <thead><tr><th>SKU</th><th>Barcode</th><th>Name</th><th>Category</th><th>Cost</th><th>Reorder Pt</th></tr></thead>
+          <tbody id="prodBody"></tbody>
+        </table>
+      </div>
+
+      <div id="tab-locations" class="card hidden">
+        <table>
+          <thead><tr><th>Code</th><th>Name</th><th>Level</th><th>Status</th><th>Capacity</th></tr></thead>
+          <tbody id="locBody"></tbody>
+        </table>
+      </div>
+
+      <div id="tab-ledger" class="card hidden">
+        <table>
+          <thead><tr><th>Time</th><th>SKU</th><th>Location</th><th>Movement</th><th>Delta</th><th>Balance After</th><th>Reason</th><th>Actor</th></tr></thead>
+          <tbody id="ledgerBody"></tbody>
+        </table>
+      </div>
+
+      <div id="tab-reports" class="card hidden">
+        <h3>Inventory Valuation</h3>
+        <div id="valReport"></div>
+        <h3>Low Stock Alerts</h3>
+        <div id="lowReport"></div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast"></div>
+
+  <script>
+    let token = localStorage.getItem('inv_token') || '';
+    const uuid = () => crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now();
+    function toast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg; t.style.display = 'block';
+      setTimeout(() => t.style.display = 'none', 3200);
+    }
+
+    async function api(path, opts = {}) {
+      const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+      if (token) headers['Authorization'] = 'Bearer ' + token;
+      const res = await fetch('/api/v1' + path, Object.assign({}, opts, { headers }));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || data.title || 'Request failed');
+      return data;
+    }
+
+    async function login() {
+      try {
+        const data = await api('/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({ email: document.getElementById('email').value, password: document.getElementById('password').value })
+        });
+        token = data.access_token;
+        localStorage.setItem('inv_token', token);
+        initApp(data.user);
+      } catch (e) {
+        document.getElementById('loginErr').textContent = e.message;
+      }
+    }
+
+    async function logout() {
+      await api('/auth/logout', { method: 'POST' }).catch(() => {});
+      token = ''; localStorage.removeItem('inv_token');
+      location.reload();
+    }
+
+    function showTab(name, btn) {
+      document.querySelectorAll('[id^="tab-"]').forEach(el => el.classList.add('hidden'));
+      document.getElementById('tab-' + name).classList.remove('hidden');
+      document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      if (name === 'reservations') loadReservations();
+      if (name === 'ledger') loadLedger();
+      if (name === 'reports') loadReports();
+    }
+
+    async function initApp(user) {
+      document.getElementById('loginView').classList.add('hidden');
+      document.getElementById('appView').classList.remove('hidden');
+      document.getElementById('logoutBtn').classList.remove('hidden');
+      document.getElementById('userBadge').textContent = user.email ? (user.email + ' (' + user.role + ')') : ('Role: ' + user.role);
+      await Promise.all([loadProducts(), loadLocations(), loadStock(), loadReports()]);
+    }
+
+    async function loadProducts() {
+      const data = await api('/products');
+      const opts = data.items.map(p => `<option value="${p.id}">${p.sku} - ${p.name}</option>`).join('');
+      document.getElementById('adjProduct').innerHTML = opts;
+      document.getElementById('resProduct').innerHTML = opts;
+      document.getElementById('prodBody').innerHTML = data.items.map(p =>
+        `<tr><td><code>${p.sku}</code></td><td>${p.barcode || '-'}</td><td>${p.name}</td><td>${p.category}</td><td>$${p.unit_cost.toFixed(2)}</td><td>${p.reorder_point}</td></tr>`
+      ).join('');
+    }
+
+    async function loadLocations() {
+      const data = await api('/locations');
+      const opts = data.items.map(l => `<option value="${l.id}">${l.code} (${l.level})</option>`).join('');
+      document.getElementById('adjLocation').innerHTML = opts;
+      document.getElementById('resLocation').innerHTML = opts;
+      document.getElementById('locBody').innerHTML = data.items.map(l =>
+        `<tr><td><code>${l.code}</code></td><td>${l.name}</td><td>${l.level}</td><td><span class="badge ok">${l.status}</span></td><td>${l.capacity}</td></tr>`
+      ).join('');
+    }
+
+    async function loadStock() {
+      const sku = document.getElementById('stockSku').value.trim();
+      const barcode = document.getElementById('stockBarcode').value.trim();
+      const low = document.getElementById('stockLowOnly').checked;
+      const qs = new URLSearchParams();
+      if (sku) qs.set('sku', sku);
+      if (barcode) qs.set('barcode', barcode);
+      if (low) qs.set('low_stock', 'true');
+      const data = await api('/stock?' + qs.toString());
+      document.getElementById('stockBody').innerHTML = data.items.map(s => {
+        const badge = s.available <= s.reorder_point ? '<span class="badge warn">LOW STOCK</span>' : '<span class="badge ok">HEALTHY</span>';
+        return `<tr><td><code>${s.sku}</code></td><td>${s.product_name}</td><td>${s.location_code}</td><td>${s.on_hand}</td><td>${s.reserved}</td><td><strong>${s.available}</strong></td><td>${badge}</td></tr>`;
+      }).join('');
+    }
+
+    async function adjustStock() {
+      try {
+        await api('/stock/adjust', {
+          method: 'POST',
+          headers: { 'Idempotency-Key': uuid() },
+          body: JSON.stringify({
+            product_id: document.getElementById('adjProduct').value,
+            location_id: document.getElementById('adjLocation').value,
+            quantity_delta: parseInt(document.getElementById('adjDelta').value, 10),
+            reason_code: document.getElementById('adjReason').value
+          })
+        });
+        toast('Stock adjusted atomically!');
+        loadStock(); loadReports();
+      } catch (e) { toast(e.message); }
+    }
+
+    async function createProduct() {
+      try {
+        await api('/products', {
+          method: 'POST',
+          body: JSON.stringify({
+            sku: document.getElementById('prodSku').value,
+            name: document.getElementById('prodName').value,
+            barcode: document.getElementById('prodBarcode').value,
+            unit_cost: parseFloat(document.getElementById('prodCost').value || '0'),
+            reorder_point: parseInt(document.getElementById('prodReorder').value || '10', 10)
+          })
+        });
+        toast('Product created!');
+        loadProducts();
+      } catch (e) { toast(e.message); }
+    }
+
+    async function loadReservations() {
+      const data = await api('/reservations');
+      document.getElementById('resBody').innerHTML = data.items.map(r => `
+        <tr>
+          <td>${r.order_reference}</td><td><code>${r.sku}</code></td><td>${r.location_code}</td>
+          <td>${r.quantity}</td><td><span class="badge ${r.status==='active'?'warn':'ok'}">${r.status}</span></td>
+          <td>${new Date(r.expires_at).toLocaleTimeString()}</td>
+          <td>${r.status === 'active' ? `<button class="primary" onclick="fulfillRes('${r.id}')">Fulfill</button> <button class="danger" onclick="releaseRes('${r.id}')">Release</button>` : '-'}</td>
+        </tr>`).join('');
+    }
+
+    async function createReservation() {
+      try {
+        await api('/reservations', {
+          method: 'POST',
+          headers: { 'Idempotency-Key': uuid() },
+          body: JSON.stringify({
+            order_reference: document.getElementById('resOrderRef').value,
+            product_id: document.getElementById('resProduct').value,
+            location_id: document.getElementById('resLocation').value,
+            quantity: parseInt(document.getElementById('resQty').value, 10),
+            allocation_strategy: document.getElementById('resStrat').value
+          })
+        });
+        toast('Stock reserved!');
+        loadReservations(); loadStock();
+      } catch (e) { toast(e.message); }
+    }
+
+    async function fulfillRes(id) {
+      try {
+        await api('/reservations/' + id + '/fulfill', { method: 'POST', headers: { 'Idempotency-Key': uuid() } });
+        toast('Reservation fulfilled!');
+        loadReservations(); loadStock();
+      } catch (e) { toast(e.message); }
+    }
+
+    async function releaseRes(id) {
+      try {
+        await api('/reservations/' + id + '/release', { method: 'POST' });
+        toast('Reservation released!');
+        loadReservations(); loadStock();
+      } catch (e) { toast(e.message); }
+    }
+
+    async function loadLedger() {
+      const data = await api('/stock/ledger');
+      document.getElementById('ledgerBody').innerHTML = data.items.map(l =>
+        `<tr><td>${new Date(l.created_at).toLocaleString()}</td><td><code>${l.sku}</code></td><td>${l.location_code}</td><td>${l.movement_type}</td><td>${l.quantity_delta}</td><td>${l.balance_after}</td><td>${l.reason_code}</td><td>${l.actor_id.slice(0,8)}</td></tr>`
+      ).join('');
+    }
+
+    async function loadReports() {
+      const [val, low] = await Promise.all([api('/reports/valuation'), api('/reports/low-stock')]);
+      document.getElementById('summaryGrid').innerHTML = `
+        <div class="stat"><div class="label">Total Valuation</div><div class="val">$${val.total_valuation.toFixed(2)}</div></div>
+        <div class="stat"><div class="label">Low Stock Alerts</div><div class="val" style="color:var(--warn)">${low.items.length}</div></div>
+      `;
+      document.getElementById('valReport').innerHTML = val.by_location.map(v => `<div>${v.location_code}: ${v.total_units} units — <strong>$${v.total_value.toFixed(2)}</strong></div>`).join('');
+      document.getElementById('lowReport').innerHTML = low.items.length ? low.items.map(i => `<div><code>${i.sku}</code> (${i.name}): Available ${i.total_available} / Reorder ${i.reorder_point}</div>`).join('') : '<div>All stock levels healthy.</div>';
+    }
+
+    if (token) {
+      api('/auth/me').then(initApp).catch(() => { token = ''; localStorage.removeItem('inv_token'); });
+    }
+  </script>
+</body>
+</html>
